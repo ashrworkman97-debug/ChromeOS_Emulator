@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
+from typing import Callable
 
 from .manager import (
     MAX_DISK_GIB, VMConfig, VMError, VMManager, disk_geometry, validate_name,
@@ -22,6 +23,7 @@ MAX_BACKUP_BYTES = 2 * MAX_DISK_GIB * 1024**3 + 2 * METADATA_LIMIT
 ALLOWED_MEMBERS = frozenset({"manifest.json", "vm.json", "disk.raw", "disk2.raw"})
 COPY_CHUNK_BYTES = 1024 * 1024
 SPARSE_BLOCK_BYTES = 4096
+ProgressCallback = Callable[[str, int, int], None]
 
 
 def _vm_directory(manager: VMManager, name: str) -> Path:
@@ -56,13 +58,46 @@ def _disk_size_gib(byte_count: int) -> int:
     )
 
 
-def export_vm(manager: VMManager, name: str, destination: Path | str) -> Path:
+def _write_archive_member(
+    archive: zipfile.ZipFile,
+    source_path: Path,
+    member_name: str,
+    progress: ProgressCallback | None,
+    completed: int,
+    total: int,
+) -> int:
+    """Write one disk member in bounded chunks and report logical bytes copied."""
+    with source_path.open("rb") as source, archive.open(
+        member_name, "w", force_zip64=True
+    ) as output:
+        while True:
+            chunk = source.read(COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            output.write(chunk)
+            completed += len(chunk)
+            if progress is not None:
+                progress("Creating backup", completed, total)
+    return completed
+
+
+def export_vm(
+    manager: VMManager,
+    name: str,
+    destination: Path | str,
+    progress: ProgressCallback | None = None,
+) -> Path:
     """Export a stopped VM while excluding concurrent app-managed lifecycle operations."""
     with manager.operation_lock(name):
-        return _export_vm_locked(manager, name, destination)
+        return _export_vm_locked(manager, name, destination, progress)
 
 
-def _export_vm_locked(manager: VMManager, name: str, destination: Path | str) -> Path:
+def _export_vm_locked(
+    manager: VMManager,
+    name: str,
+    destination: Path | str,
+    progress: ProgressCallback | None = None,
+) -> Path:
     """Write a ZIP backup without changing the source VM or its guest disks."""
     cfg = manager.load(name)
     if manager.is_running(name):
@@ -121,11 +156,16 @@ def _export_vm_locked(manager: VMManager, name: str, destination: Path | str) ->
             )
             archive.write(profile_path, "vm.json", compress_type=zipfile.ZIP_DEFLATED,
                           compresslevel=1)
-            archive.write(primary, "disk.raw", compress_type=zipfile.ZIP_DEFLATED,
-                          compresslevel=1)
+            disk_total = primary.stat().st_size + (secondary.stat().st_size if secondary else 0)
+            if progress is not None:
+                progress("Creating backup", 0, disk_total)
+            disk_done = _write_archive_member(
+                archive, primary, "disk.raw", progress, 0, disk_total
+            )
             if secondary is not None:
-                archive.write(secondary, "disk2.raw", compress_type=zipfile.ZIP_DEFLATED,
-                              compresslevel=1)
+                _write_archive_member(
+                    archive, secondary, "disk2.raw", progress, disk_done, disk_total
+                )
 
         # A CLI caller could start Bochs while the archive was being written.
         # Do not publish a backup if the guest became active during the copy.
@@ -189,7 +229,13 @@ def _read_metadata(archive: zipfile.ZipFile, info: zipfile.ZipInfo, label: str) 
 
 
 def _copy_member(
-    archive: zipfile.ZipFile, info: zipfile.ZipInfo, destination: Path, expected_size: int
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    destination: Path,
+    expected_size: int,
+    progress: ProgressCallback | None = None,
+    progress_offset: int = 0,
+    progress_total: int = 0,
 ) -> None:
     """Restore a raw disk while recreating zero-filled regions as sparse holes."""
     copied = 0
@@ -202,6 +248,8 @@ def _copy_member(
                 copied += len(chunk)
                 if copied > expected_size:
                     raise VMError(f"Backup disk {info.filename} expands beyond its expected size.")
+                if progress is not None:
+                    progress("Restoring disks", progress_offset + copied, progress_total)
 
                 # Raw disks created by the manager are sparse. ZIP files preserve
                 # their logical zero bytes but not their filesystem hole map, so
@@ -230,7 +278,12 @@ def _copy_member(
         raise VMError(f"Could not restore {info.filename}: {exc}") from exc
 
 
-def import_vm(manager: VMManager, source: Path | str, name: str | None = None) -> VMConfig:
+def import_vm(
+    manager: VMManager,
+    source: Path | str,
+    name: str | None = None,
+    progress: ProgressCallback | None = None,
+) -> VMConfig:
     """Restore a ZIP backup into a new private VM directory; never overwrite a VM."""
     backup_path = Path(source).expanduser()
     if backup_path.is_symlink() or not backup_path.is_file():
@@ -321,14 +374,25 @@ def import_vm(manager: VMManager, source: Path | str, name: str | None = None) -
             if by_name["disk2.raw"].file_size != secondary_size:
                 raise VMError("The secondary disk entry does not match its expected geometry.")
 
+        disk_total = primary_size + (secondary_size or 0)
+        if progress is not None:
+            progress("Restoring disks", 0, disk_total)
+        disk_done = 0
         stage = Path(tempfile.mkdtemp(
             prefix=f".{target_name}.restore-", dir=manager.home
         ))
         target_claimed = False
         try:
-            _copy_member(archive, by_name["disk.raw"], stage / "disk.raw", primary_size)
+            _copy_member(
+                archive, by_name["disk.raw"], stage / "disk.raw", primary_size,
+                progress, disk_done, disk_total,
+            )
+            disk_done += primary_size
             if has_secondary and secondary_size is not None:
-                _copy_member(archive, by_name["disk2.raw"], stage / "disk2.raw", secondary_size)
+                _copy_member(
+                    archive, by_name["disk2.raw"], stage / "disk2.raw", secondary_size,
+                    progress, disk_done, disk_total,
+                )
             (stage / "logs").mkdir()
             (stage / "runtime").mkdir()
             (stage / "vm.json").write_text(
@@ -367,7 +431,12 @@ def import_vm(manager: VMManager, source: Path | str, name: str | None = None) -
         raise
     return restored
 
-def clone_vm(manager: VMManager, source_name: str, target_name: str) -> VMConfig:
+def clone_vm(
+    manager: VMManager,
+    source_name: str,
+    target_name: str,
+    progress: ProgressCallback | None = None,
+) -> VMConfig:
     """Create an independent stopped-VM copy through the validated backup path.
 
     The temporary ZIP lives under the private VM storage root and is always
@@ -386,6 +455,6 @@ def clone_vm(manager: VMManager, source_name: str, target_name: str) -> VMConfig
     manager.load(source_name)
     with tempfile.TemporaryDirectory(prefix=".clone-", dir=manager.home) as temporary:
         archive_path = Path(temporary) / f"{source_name}.cvms.zip"
-        export_vm(manager, source_name, archive_path)
-        return import_vm(manager, archive_path, target_name)
+        export_vm(manager, source_name, archive_path, progress=progress)
+        return import_vm(manager, archive_path, target_name, progress=progress)
 

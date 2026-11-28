@@ -122,6 +122,27 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(source_secondary.read_bytes()[:20], secondary_before)
         self.assertEqual(list(self.source_home.glob(".clone-*")), [])
 
+    def test_clone_reports_byte_progress_for_backup_and_restore(self):
+        cfg, _iso = self._make_vm()
+        events = []
+
+        clone_vm(
+            self.manager, cfg.name, "progress-copy",
+            progress=lambda phase, completed, total: events.append(
+                (phase, completed, total)
+            ),
+        )
+
+        for phase in ("Creating backup", "Restoring disks"):
+            phase_events = [event for event in events if event[0] == phase]
+            self.assertGreaterEqual(len(phase_events), 3)
+            self.assertEqual(phase_events[0][1], 0)
+            self.assertEqual(phase_events[-1][1], phase_events[-1][2])
+            self.assertTrue(
+                all(left[1] <= right[1] for left, right in zip(phase_events, phase_events[1:]))
+            )
+            self.assertEqual(phase_events[-1][2], 2 * SMALL_GEOMETRY[3])
+
     def test_clone_preserves_a_detached_secondary_disk(self):
         cfg, _iso = self._make_vm()
         detached = self.manager.detach_secondary_disk(cfg.name)

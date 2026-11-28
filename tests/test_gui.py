@@ -132,7 +132,12 @@ class CloneUITests(unittest.TestCase):
         cloned = SimpleNamespace(name="source-copy")
 
         with patch("chromeos_vm.gui.simpledialog.askstring", return_value="source-copy") as ask:
-            with patch("chromeos_vm.gui.clone_vm", return_value=cloned) as clone:
+            def clone_with_progress(manager, source, target, progress=None):
+                self.assertIsNotNone(progress)
+                progress("Creating backup", 50, 100)
+                return cloned
+
+            with patch("chromeos_vm.gui.clone_vm", side_effect=clone_with_progress) as clone:
                 with patch("chromeos_vm.gui.threading.Thread") as thread_factory:
                     with patch("chromeos_vm.gui.messagebox.showinfo"):
                         app.clone_selected_vm()
@@ -144,9 +149,14 @@ class CloneUITests(unittest.TestCase):
                         )
                         worker = thread_factory.call_args.kwargs["target"]
                         worker()
-                        clone.assert_called_once_with(app.manager, "source-vm", "source-copy")
-                        app.root.after.assert_called_once()
-                        finish = app.root.after.call_args.args[1]
+                        clone.assert_called_once()
+                        self.assertEqual(
+                            clone.call_args.kwargs["progress"].__class__.__name__, "function"
+                        )
+                        self.assertEqual(app.root.after.call_count, 2)
+                        progress_update = app.root.after.call_args_list[0].args[1]
+                        finish = app.root.after.call_args_list[1].args[1]
+                        progress_update()
                         finish()
 
         app._set_backup_busy.assert_any_call(True)

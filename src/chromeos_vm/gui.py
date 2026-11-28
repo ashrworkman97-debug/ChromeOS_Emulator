@@ -204,8 +204,21 @@ class ChromeOSVMStudio:
                   wraplength=900).pack(fill="x", pady=(13, 7))
         note = ("Guests open in their own Bochs window. Software emulation uses CPU; "
                 "older DOS and Windows guests are the best fit for Chromebook hardware.")
-        ttk.Label(outer, text=note, style="App.TLabel",
-                  wraplength=920).pack(anchor="w")
+        self.note_label = ttk.Label(outer, text=note, style="App.TLabel",
+                                    wraplength=920)
+        self.note_label.pack(anchor="w")
+
+        self.clone_progress_text = tk.StringVar(value="Preparing clone…")
+        self.clone_progress_frame = ttk.Frame(outer, style="App.TFrame")
+        ttk.Label(self.clone_progress_frame, textvariable=self.clone_progress_text,
+                  style="App.TLabel").pack(anchor="w", pady=(0, 4))
+        self.clone_progressbar = ttk.Progressbar(
+            self.clone_progress_frame, orient="horizontal", mode="determinate",
+            maximum=100, value=0,
+        )
+        self.clone_progressbar.pack(fill="x")
+        self.clone_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
+        self.clone_progress_frame.pack_forget()
         self.root.after(1200, self._poll)
 
     def check_updates(self, manual: bool = True) -> None:
@@ -920,6 +933,26 @@ class ChromeOSVMStudio:
 
         threading.Thread(target=worker, name="vm-studio-export", daemon=True).start()
 
+    def _show_clone_progress(self) -> None:
+        if not hasattr(self, "clone_progress_frame"):
+            return
+        self.clone_progress_text.set("Preparing clone…")
+        self.clone_progressbar.configure(value=0)
+        self.clone_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
+
+    def _update_clone_progress(self, phase: str, completed: int, total: int) -> None:
+        if not hasattr(self, "clone_progressbar"):
+            return
+        percentage = 100.0 if total <= 0 else min(100.0, completed * 100.0 / total)
+        self.clone_progress_text.set(
+            f"{phase} · {percentage:.0f}%  ({completed:,} / {total:,} bytes)"
+        )
+        self.clone_progressbar.configure(value=percentage)
+
+    def _hide_clone_progress(self) -> None:
+        if hasattr(self, "clone_progress_frame"):
+            self.clone_progress_frame.pack_forget()
+
     def clone_selected_vm(self) -> None:
         """Clone the selected stopped VM without blocking Tk during disk copying."""
         source_name = self.selected_name()
@@ -945,13 +978,26 @@ class ChromeOSVMStudio:
             return
 
         self._set_backup_busy(True)
+        self._show_clone_progress()
         self._status(
             f"Cloning {source_name}; guest disks are copied and this may take some time…"
         )
 
         def worker() -> None:
+            def report_progress(phase: str, completed: int, total: int) -> None:
+                try:
+                    self.root.after(
+                        0,
+                        lambda p=phase, c=completed, t=total:
+                            self._update_clone_progress(p, c, t),
+                    )
+                except tk.TclError:
+                    pass
+
             try:
-                cloned = clone_vm(self.manager, source_name, target_name)
+                cloned = clone_vm(
+                    self.manager, source_name, target_name, progress=report_progress
+                )
                 error = None
             except Exception as exc:
                 cloned = None
@@ -959,6 +1005,7 @@ class ChromeOSVMStudio:
 
             def finish() -> None:
                 self._set_backup_busy(False)
+                self._hide_clone_progress()
                 if error is not None:
                     messagebox.showerror("VM clone failed", str(error), parent=self.root)
                     self._status("Clone failed; the source VM was not changed.")
