@@ -89,6 +89,8 @@ def export_vm(
 ) -> Path:
     """Export a stopped VM while excluding concurrent app-managed lifecycle operations."""
     with manager.operation_lock(name):
+        if progress is None:
+            return _export_vm_locked(manager, name, destination)
         return _export_vm_locked(manager, name, destination, progress)
 
 
