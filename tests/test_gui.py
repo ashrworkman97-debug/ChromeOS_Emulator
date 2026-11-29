@@ -117,6 +117,77 @@ class IDEStorageUITests(unittest.TestCase):
             self.app.detach_secondary_disk()
         self.app.manager.detach_secondary_disk.assert_not_called()
 
+class BackupProgressUITests(unittest.TestCase):
+    def _make_app(self):
+        app = ChromeOSVMStudio.__new__(ChromeOSVMStudio)
+        app.root = Mock()
+        app.manager = Mock()
+        app.status = Mock()
+        app.selected_name = Mock(return_value="dos-test")
+        app.refresh = Mock()
+        app.table = Mock()
+        app.table.exists.return_value = True
+        app._set_backup_busy = Mock()
+        app._show_task_progress = Mock()
+        app._hide_task_progress = Mock()
+        app._queue_task_progress = Mock()
+        return app
+
+    def test_export_passes_progress_callback_to_background_worker(self):
+        from pathlib import Path
+
+        app = self._make_app()
+        destination = Path("/tmp/dos-test.zip")
+        with patch("chromeos_vm.gui.filedialog.asksaveasfilename",
+                   return_value=str(destination)):
+            def export_with_progress(manager, name, path, progress=None):
+                self.assertIsNotNone(progress)
+                progress("Creating backup", 50, 100)
+                return destination
+            with patch("chromeos_vm.gui.export_vm", side_effect=export_with_progress) as export:
+                with patch("chromeos_vm.gui.threading.Thread") as thread_factory:
+                    with patch("chromeos_vm.gui.messagebox.showinfo"):
+                        app.export_backup()
+                        thread_factory.assert_called_once()
+                        self.assertEqual(thread_factory.call_args.kwargs["name"], "vm-studio-export")
+                        thread_factory.call_args.kwargs["target"]()
+                        export.assert_called_once()
+                        self.assertEqual(export.call_args.kwargs["progress"], app._queue_task_progress)
+                        app.root.after.assert_called_once()
+                        app.root.after.call_args.args[1]()
+        app._show_task_progress.assert_called_once_with("Preparing backup…")
+        app._hide_task_progress.assert_called_once()
+        app._set_backup_busy.assert_any_call(True)
+        app._set_backup_busy.assert_any_call(False)
+
+    def test_import_passes_progress_callback_to_background_worker(self):
+        from types import SimpleNamespace
+
+        app = self._make_app()
+        restored = SimpleNamespace(name="restored-vm")
+        with patch("chromeos_vm.gui.filedialog.askopenfilename", return_value="/tmp/source.zip"):
+            with patch("chromeos_vm.gui.simpledialog.askstring", return_value=""):
+                def import_with_progress(manager, source, name, progress=None):
+                    self.assertIsNotNone(progress)
+                    progress("Restoring disks", 50, 100)
+                    return restored
+                with patch("chromeos_vm.gui.import_vm", side_effect=import_with_progress) as importer:
+                    with patch("chromeos_vm.gui.threading.Thread") as thread_factory:
+                        with patch("chromeos_vm.gui.messagebox.showinfo"):
+                            app.import_backup()
+                            thread_factory.assert_called_once()
+                            self.assertEqual(thread_factory.call_args.kwargs["name"], "vm-studio-import")
+                            thread_factory.call_args.kwargs["target"]()
+                            importer.assert_called_once()
+                            self.assertEqual(importer.call_args.kwargs["progress"], app._queue_task_progress)
+                            app.root.after.assert_called_once()
+                            app.root.after.call_args.args[1]()
+        app._show_task_progress.assert_called_once_with("Validating backup…")
+        app._hide_task_progress.assert_called_once()
+        app._set_backup_busy.assert_any_call(True)
+        app._set_backup_busy.assert_any_call(False)
+
+
 class CloneUITests(unittest.TestCase):
     def test_clone_prompts_for_name_and_runs_copy_off_the_tk_thread(self):
         from types import SimpleNamespace
@@ -129,6 +200,8 @@ class CloneUITests(unittest.TestCase):
         app.refresh = Mock()
         app.table = Mock()
         app._set_backup_busy = Mock()
+        app._show_task_progress = Mock()
+        app._hide_task_progress = Mock()
         cloned = SimpleNamespace(name="source-copy")
 
         with patch("chromeos_vm.gui.simpledialog.askstring", return_value="source-copy") as ask:
@@ -161,6 +234,8 @@ class CloneUITests(unittest.TestCase):
 
         app._set_backup_busy.assert_any_call(True)
         app._set_backup_busy.assert_any_call(False)
+        app._show_task_progress.assert_called_once_with("Preparing clone…")
+        app._hide_task_progress.assert_called_once()
         app.refresh.assert_called_once()
         app.table.selection_set.assert_called_once_with("source-copy")
 
