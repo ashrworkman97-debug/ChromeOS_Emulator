@@ -223,9 +223,9 @@ class CloneUITests(unittest.TestCase):
                         worker = thread_factory.call_args.kwargs["target"]
                         worker()
                         clone.assert_called_once()
-                        self.assertEqual(
-                            clone.call_args.kwargs["progress"].__class__.__name__, "function"
-                        )
+                        progress_callback = clone.call_args.kwargs["progress"]
+                        self.assertTrue(callable(progress_callback))
+                        self.assertEqual(progress_callback.__name__, "_queue_task_progress")
                         self.assertEqual(app.root.after.call_count, 2)
                         progress_update = app.root.after.call_args_list[0].args[1]
                         finish = app.root.after.call_args_list[1].args[1]
