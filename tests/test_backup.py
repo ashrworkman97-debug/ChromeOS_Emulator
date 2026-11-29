@@ -169,6 +169,48 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(self.manager.vm_path("running-copy").exists())
         self.assertEqual(list(self.source_home.glob(".clone-*")), [])
 
+    def test_export_reports_byte_progress_for_primary_and_secondary_disks(self):
+        cfg, _iso = self._make_vm()
+        events = []
+        destination = self.root / "progress-export.zip"
+
+        export_vm(
+            self.manager, cfg.name, destination,
+            progress=lambda phase, completed, total: events.append(
+                (phase, completed, total)
+            ),
+        )
+
+        self.assertTrue(destination.is_file())
+        self.assertGreaterEqual(len(events), 3)
+        self.assertEqual(events[0], ("Creating backup", 0, 2 * SMALL_GEOMETRY[3]))
+        self.assertEqual(events[-1], ("Creating backup", 2 * SMALL_GEOMETRY[3],
+                                      2 * SMALL_GEOMETRY[3]))
+        self.assertTrue(all(left[1] <= right[1]
+                            for left, right in zip(events, events[1:])))
+
+    def test_import_reports_byte_progress_for_primary_and_secondary_disks(self):
+        cfg, _iso = self._make_vm()
+        archive = self.root / "progress-import.zip"
+        export_vm(self.manager, cfg.name, archive)
+        events = []
+        restored_manager = VMManager(self.restore_home)
+
+        restored = import_vm(
+            restored_manager, archive,
+            progress=lambda phase, completed, total: events.append(
+                (phase, completed, total)
+            ),
+        )
+
+        self.assertEqual(restored.name, cfg.name)
+        self.assertGreaterEqual(len(events), 3)
+        self.assertEqual(events[0], ("Restoring disks", 0, 2 * SMALL_GEOMETRY[3]))
+        self.assertEqual(events[-1], ("Restoring disks", 2 * SMALL_GEOMETRY[3],
+                                      2 * SMALL_GEOMETRY[3]))
+        self.assertTrue(all(left[1] <= right[1]
+                            for left, right in zip(events, events[1:])))
+
     def test_export_refuses_running_vm_and_existing_destination(self):
         cfg, _iso = self._make_vm()
         destination = self.root / "backup.zip"
