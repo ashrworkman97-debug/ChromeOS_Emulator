@@ -208,17 +208,17 @@ class ChromeOSVMStudio:
                                     wraplength=920)
         self.note_label.pack(anchor="w")
 
-        self.clone_progress_text = tk.StringVar(value="Preparing clone…")
-        self.clone_progress_frame = ttk.Frame(outer, style="App.TFrame")
-        ttk.Label(self.clone_progress_frame, textvariable=self.clone_progress_text,
+        self.task_progress_text = tk.StringVar(value="Preparing operation…")
+        self.task_progress_frame = ttk.Frame(outer, style="App.TFrame")
+        ttk.Label(self.task_progress_frame, textvariable=self.task_progress_text,
                   style="App.TLabel").pack(anchor="w", pady=(0, 4))
-        self.clone_progressbar = ttk.Progressbar(
-            self.clone_progress_frame, orient="horizontal", mode="determinate",
+        self.task_progressbar = ttk.Progressbar(
+            self.task_progress_frame, orient="horizontal", mode="determinate",
             maximum=100, value=0,
         )
-        self.clone_progressbar.pack(fill="x")
-        self.clone_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
-        self.clone_progress_frame.pack_forget()
+        self.task_progressbar.pack(fill="x")
+        self.task_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
+        self.task_progress_frame.pack_forget()
         self.root.after(1200, self._poll)
 
     def check_updates(self, manual: bool = True) -> None:
@@ -901,11 +901,14 @@ class ChromeOSVMStudio:
             self._status("A backup or restore operation is already running.")
             return
         self._set_backup_busy(True)
+        self._show_task_progress("Preparing backup…")
         self._status(f"Exporting {name}; large virtual disks may take some time…")
 
         def worker() -> None:
             try:
-                result = export_vm(self.manager, name, destination)
+                result = export_vm(
+                    self.manager, name, destination, progress=self._queue_task_progress
+                )
                 error = None
             except Exception as exc:
                 result = None
@@ -913,6 +916,7 @@ class ChromeOSVMStudio:
 
             def finish() -> None:
                 self._set_backup_busy(False)
+                self._hide_task_progress()
                 if error is not None:
                     messagebox.showerror("Backup export failed", str(error), parent=self.root)
                     self._status("Backup export failed; the original VM was not changed.")
@@ -933,25 +937,36 @@ class ChromeOSVMStudio:
 
         threading.Thread(target=worker, name="vm-studio-export", daemon=True).start()
 
-    def _show_clone_progress(self) -> None:
-        if not hasattr(self, "clone_progress_frame"):
+    def _show_task_progress(self, initial_text: str) -> None:
+        if not hasattr(self, "task_progress_frame"):
             return
-        self.clone_progress_text.set("Preparing clone…")
-        self.clone_progressbar.configure(value=0)
-        self.clone_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
+        self.task_progress_text.set(initial_text)
+        self.task_progressbar.configure(value=0)
+        self.task_progress_frame.pack(fill="x", pady=(0, 8), before=self.note_label)
 
-    def _update_clone_progress(self, phase: str, completed: int, total: int) -> None:
-        if not hasattr(self, "clone_progressbar"):
+    def _update_task_progress(self, phase: str, completed: int, total: int) -> None:
+        if not hasattr(self, "task_progressbar"):
             return
         percentage = 100.0 if total <= 0 else min(100.0, completed * 100.0 / total)
-        self.clone_progress_text.set(
+        self.task_progress_text.set(
             f"{phase} · {percentage:.0f}%  ({completed:,} / {total:,} bytes)"
         )
-        self.clone_progressbar.configure(value=percentage)
+        self.task_progressbar.configure(value=percentage)
 
-    def _hide_clone_progress(self) -> None:
-        if hasattr(self, "clone_progress_frame"):
-            self.clone_progress_frame.pack_forget()
+    def _queue_task_progress(self, phase: str, completed: int, total: int) -> None:
+        """Schedule worker-thread progress updates on Tk's event loop."""
+        try:
+            self.root.after(
+                0,
+                lambda p=phase, c=completed, t=total:
+                    self._update_task_progress(p, c, t),
+            )
+        except tk.TclError:
+            pass  # The user closed the window while the disk operation was running.
+
+    def _hide_task_progress(self) -> None:
+        if hasattr(self, "task_progress_frame"):
+            self.task_progress_frame.pack_forget()
 
     def clone_selected_vm(self) -> None:
         """Clone the selected stopped VM without blocking Tk during disk copying."""
@@ -978,25 +993,15 @@ class ChromeOSVMStudio:
             return
 
         self._set_backup_busy(True)
-        self._show_clone_progress()
+        self._show_task_progress("Preparing clone…")
         self._status(
             f"Cloning {source_name}; guest disks are copied and this may take some time…"
         )
 
         def worker() -> None:
-            def report_progress(phase: str, completed: int, total: int) -> None:
-                try:
-                    self.root.after(
-                        0,
-                        lambda p=phase, c=completed, t=total:
-                            self._update_clone_progress(p, c, t),
-                    )
-                except tk.TclError:
-                    pass
-
             try:
                 cloned = clone_vm(
-                    self.manager, source_name, target_name, progress=report_progress
+                    self.manager, source_name, target_name, progress=self._queue_task_progress
                 )
                 error = None
             except Exception as exc:
@@ -1005,7 +1010,7 @@ class ChromeOSVMStudio:
 
             def finish() -> None:
                 self._set_backup_busy(False)
-                self._hide_clone_progress()
+                self._hide_task_progress()
                 if error is not None:
                     messagebox.showerror("VM clone failed", str(error), parent=self.root)
                     self._status("Clone failed; the source VM was not changed.")
@@ -1050,11 +1055,14 @@ class ChromeOSVMStudio:
             return
         selected_name = new_name.strip() or None
         self._set_backup_busy(True)
+        self._show_task_progress("Validating backup…")
         self._status("Validating backup and restoring virtual disk files…")
 
         def worker() -> None:
             try:
-                restored = import_vm(self.manager, source, selected_name)
+                restored = import_vm(
+                    self.manager, source, selected_name, progress=self._queue_task_progress
+                )
                 error = None
             except Exception as exc:
                 restored = None
@@ -1062,6 +1070,7 @@ class ChromeOSVMStudio:
 
             def finish() -> None:
                 self._set_backup_busy(False)
+                self._hide_task_progress()
                 if error is not None:
                     messagebox.showerror("Backup restore failed", str(error), parent=self.root)
                     self._status("Backup restore failed; no existing VM was overwritten.")
