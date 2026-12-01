@@ -66,6 +66,7 @@ BOCHSRC_REQUIRED = {
 }
 BOCHSRC_DIRECTIVE = re.compile(r"^[a-z][a-z0-9_-]*$")
 SNAPSHOT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$")
+SNAPSHOT_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 SNAPSHOT_MANIFEST = ".chromeos-vm-studio-snapshot.json"
 SNAPSHOT_MANIFEST_VERSION = 1
 
@@ -1162,7 +1163,7 @@ class VMManager:
         if not isinstance(label, str):
             raise VMError("Snapshot labels must be text.")
         label = label.strip()
-        if not SNAPSHOT_NAME_PATTERN.fullmatch(label):
+        if not SNAPSHOT_LABEL_PATTERN.fullmatch(label):
             raise VMError(
                 "Snapshot labels must start with a letter/number and use only letters, numbers, - or _."
             )
@@ -1473,23 +1474,37 @@ class VMManager:
             return None
 
         # Older releases wrote only a PID. Never trust that number on its own:
-        # migrate it only if the live command line still names this VM's exact
-        # Bochs config file. Otherwise it could refer to an unrelated process
-        # after PID reuse.
+        # migrate it only if /proc still names this VM's exact Bochs config.
         try:
             if raw.startswith("{"):
                 record = json.loads(raw)
                 pid = record["pid"]
                 recorded_start = record["start_ticks"]
                 recorded_config = record["config"]
-                if (type(pid) is not int or pid <= 1 or
-                        type(recorded_start) is not int or recorded_start <= 0 or
-                        recorded_config not in allowed_configs):
+                mode = record.get("mode", "config")
+                restore_path = record.get("restore_path")
+                if (
+                    type(pid) is not int or pid <= 1
+                    or type(recorded_start) is not int or recorded_start <= 0
+                    or recorded_config not in allowed_configs
+                ):
                     raise ValueError("invalid process identity")
+                if mode == "restore":
+                    snapshots_root = (self.vm_path(name) / "snapshots").resolve()
+                    if (
+                        not isinstance(restore_path, str)
+                        or not Path(restore_path).is_absolute()
+                        or Path(restore_path).parent != snapshots_root
+                    ):
+                        raise ValueError("invalid snapshot process identity")
+                elif mode != "config" or restore_path is not None:
+                    raise ValueError("invalid process mode")
                 config_file = Path(recorded_config)
             else:
                 pid = int(raw)
                 recorded_start = None
+                mode = "config"
+                restore_path = None
                 config_file = self.active_bochsrc_path(name).resolve()
         except (ValueError, TypeError, KeyError, json.JSONDecodeError):
             pid_file.unlink(missing_ok=True)
@@ -1498,21 +1513,20 @@ class VMManager:
         current_start = self._process_start_ticks(pid)
         argv = self._process_cmdline(pid)
         if current_start is None or not argv:
-            # If this was a process started by this manager, reap its zombie
-            # instead of leaving it behind after the user closes Bochs.
             if recorded_start is not None and (
-                    current_start is None or current_start == recorded_start):
+                current_start is None or current_start == recorded_start
+            ):
                 self._reap_child(pid)
             pid_file.unlink(missing_ok=True)
             return None
-        if ("-f" not in argv or str(config_file) not in argv or
-                (recorded_start is not None and current_start != recorded_start)):
+        if (
+            not self._process_matches(argv, str(config_file), mode, restore_path)
+            or (recorded_start is not None and current_start != recorded_start)
+        ):
             pid_file.unlink(missing_ok=True)
             return None
 
         if recorded_start is None:
-            # Upgrade a legacy PID marker only after verifying both the config
-            # argument and the kernel process start time.
             self._write_pid_record(name, pid, current_start, config_file)
         return pid
 
