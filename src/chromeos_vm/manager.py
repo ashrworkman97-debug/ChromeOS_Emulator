@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -64,6 +65,9 @@ BOCHSRC_REQUIRED = {
     "vga", "ata0-master", "boot", "log",
 }
 BOCHSRC_DIRECTIVE = re.compile(r"^[a-z][a-z0-9_-]*$")
+SNAPSHOT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$")
+SNAPSHOT_MANIFEST = ".chromeos-vm-studio-snapshot.json"
+SNAPSHOT_MANIFEST_VERSION = 1
 
 
 class VMError(RuntimeError):
@@ -383,6 +387,16 @@ class VMConfig:
         if config.floppy_b_path is not None and not isinstance(config.floppy_b_path, str):
             raise VMError("The VM profile contains an invalid floppy B image path.")
         return config
+
+
+@dataclass(frozen=True)
+class SnapshotInfo:
+    """A complete, profile-compatible Bochs save-state directory."""
+
+    name: str
+    path: str
+    created_at: str
+    size_bytes: int
 
 
 class VMManager:
@@ -1054,7 +1068,7 @@ class VMManager:
         lines.append(f"romimage: file={bochs_quote(bios)}")
         lines.append(f"vgaromimage: file={bochs_quote(vgabios)}")
         lines.extend([
-            "display_library: sdl2",
+            "display_library: sdl2, options=cmdmode",
             "vga: extension=vbe",
             "mouse: enabled=1",
         ])
@@ -1125,6 +1139,235 @@ class VMManager:
         return str(Path(candidate).expanduser().resolve()) if candidate and Path(candidate).is_file() else None
 
     @staticmethod
+    def _profile_fingerprint(config: VMConfig) -> str:
+        payload = json.dumps(asdict(config), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _snapshot_root(self, name: str) -> Path:
+        directory = self.vm_path(name)
+        if directory.is_symlink() or directory.resolve().parent != self.home.resolve():
+            raise VMError("The VM directory is outside private storage; refusing to access snapshots.")
+        root = directory / "snapshots"
+        if root.is_symlink():
+            raise VMError("The VM snapshot folder must not be a symlink.")
+        if root.exists() and (
+            not root.is_dir() or root.resolve().parent != directory.resolve()
+        ):
+            raise VMError("The VM snapshot folder is not a private directory.")
+        return root
+
+    def prepare_snapshot(self, name: str, label: str = "snapshot") -> Path:
+        """Create a managed target folder for Bochs' native Suspend action."""
+        self.load(name)
+        if not isinstance(label, str):
+            raise VMError("Snapshot labels must be text.")
+        label = label.strip()
+        if not SNAPSHOT_NAME_PATTERN.fullmatch(label):
+            raise VMError(
+                "Snapshot labels must start with a letter/number and use only letters, numbers, - or _."
+            )
+
+        with self.operation_lock(name):
+            config = self.load(name)
+            if not self.is_running(name):
+                raise VMError("Boot the VM before preparing a Bochs save-state folder.")
+            active_config = self.active_bochsrc_path(name)
+            if not active_config.is_file():
+                raise VMError("The active Bochs configuration is missing; boot the VM again first.")
+            try:
+                self.validate_bochsrc_for_vm(
+                    name, active_config.read_text(encoding="utf-8")
+                )
+            except OSError as exc:
+                raise VMError(f"Could not read the active Bochs configuration: {exc}") from exc
+
+            root = self._snapshot_root(name)
+            try:
+                root.mkdir(mode=0o700, exist_ok=True)
+            except OSError as exc:
+                raise VMError(f"Could not create the private snapshot folder: {exc}") from exc
+            if root.is_symlink() or not root.is_dir() or root.resolve().parent != self.vm_path(name).resolve():
+                raise VMError("The VM snapshot folder changed while it was being created.")
+
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+            stem = f"{label}-{stamp}"
+            destination = root / stem
+            suffix = 1
+            while destination.exists() or destination.is_symlink():
+                destination = root / f"{stem}-{suffix}"
+                suffix += 1
+            try:
+                destination.mkdir(mode=0o700)
+                manifest = {
+                    "version": SNAPSHOT_MANIFEST_VERSION,
+                    "vm_name": name,
+                    "snapshot_name": destination.name,
+                    "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "profile_sha256": self._profile_fingerprint(config),
+                }
+                temporary = destination / (SNAPSHOT_MANIFEST + ".tmp")
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump(manifest, stream, sort_keys=True)
+                    stream.write("\n")
+                temporary.replace(destination / SNAPSHOT_MANIFEST)
+            except Exception:
+                shutil.rmtree(destination, ignore_errors=True)
+                raise
+            return destination.resolve()
+
+    def _inspect_snapshot(self, name: str, snapshot_name: str) -> SnapshotInfo:
+        if not isinstance(snapshot_name, str) or not SNAPSHOT_NAME_PATTERN.fullmatch(snapshot_name):
+            raise VMError("Choose a snapshot name shown in the VM's snapshot list.")
+        config = self.load(name)
+        root = self._snapshot_root(name)
+        if not root.is_dir():
+            raise VMError("This VM has no saved snapshots yet.")
+        directory = root / snapshot_name
+        if directory.is_symlink() or not directory.is_dir():
+            raise VMError("The selected snapshot folder is missing or unsafe.")
+        root_real = root.resolve()
+        directory_real = directory.resolve()
+        if directory_real.parent != root_real:
+            raise VMError("The selected snapshot is outside this VM's private snapshot folder.")
+
+        manifest_path = directory / SNAPSHOT_MANIFEST
+        config_path = directory / "config"
+        logopts_path = directory / "logopts"
+
+        def regular_file(path: Path, *, nonempty: bool = True) -> os.stat_result:
+            try:
+                info = path.lstat()
+            except OSError as exc:
+                raise VMError(f"Snapshot file is missing: {path.name}") from exc
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise VMError(f"Snapshot file {path.name} must be a private regular file.")
+            if nonempty and info.st_size == 0:
+                raise VMError(f"Snapshot file {path.name} is empty.")
+            return info
+
+        manifest_stat = regular_file(manifest_path)
+        if manifest_stat.st_size > 64 * 1024:
+            raise VMError("The snapshot metadata file is unexpectedly large.")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise VMError(f"The snapshot metadata is unreadable: {exc}") from exc
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("version") != SNAPSHOT_MANIFEST_VERSION
+            or manifest.get("vm_name") != name
+            or manifest.get("snapshot_name") != snapshot_name
+            or not isinstance(manifest.get("created_at"), str)
+        ):
+            raise VMError("The snapshot metadata does not match this VM.")
+        if manifest.get("profile_sha256") != self._profile_fingerprint(config):
+            raise VMError(
+                "This snapshot was made with a different VM profile. Restore the original VM settings before using it."
+            )
+
+        config_stat = regular_file(config_path)
+        regular_file(logopts_path, nonempty=False)
+        if config_stat.st_size > BOCHSRC_MAX_BYTES:
+            raise VMError("The saved Bochs configuration is unexpectedly large.")
+        try:
+            saved_config = config_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise VMError(f"The saved Bochs configuration is unreadable: {exc}") from exc
+        self.validate_bochsrc_for_vm(name, saved_config)
+
+        payload_files = 0
+        total_bytes = 0
+        for current, directories, filenames in os.walk(directory, followlinks=False):
+            current_path = Path(current)
+            for directory_name in directories:
+                child = current_path / directory_name
+                if child.is_symlink() or not child.is_dir():
+                    raise VMError("Snapshot folders cannot contain symlinks or special directories.")
+                try:
+                    child.resolve().relative_to(directory_real)
+                except ValueError as exc:
+                    raise VMError("A snapshot folder points outside its private directory.") from exc
+            for filename in filenames:
+                child = current_path / filename
+                try:
+                    info = child.lstat()
+                except OSError as exc:
+                    raise VMError(f"Could not inspect snapshot file {filename}: {exc}") from exc
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise VMError("Snapshot data must contain only private regular files.")
+                try:
+                    child.resolve().relative_to(directory_real)
+                except ValueError as exc:
+                    raise VMError("A snapshot file points outside its private directory.") from exc
+                total_bytes += info.st_size
+                if child not in {manifest_path, config_path, logopts_path}:
+                    payload_files += 1
+        if payload_files == 0:
+            raise VMError(
+                "The Bochs save-state data is incomplete. Finish the Suspend operation, then refresh snapshots."
+            )
+        return SnapshotInfo(
+            name=snapshot_name,
+            path=str(directory_real),
+            created_at=manifest["created_at"],
+            size_bytes=total_bytes,
+        )
+
+    def list_snapshots(self, name: str) -> list[SnapshotInfo]:
+        root = self._snapshot_root(name)
+        if not root.exists():
+            return []
+        snapshots = []
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            try:
+                snapshots.append(self._inspect_snapshot(name, child.name))
+            except (VMError, OSError, UnicodeError, ValueError, json.JSONDecodeError):
+                continue
+        return snapshots
+
+    def restore_snapshot(
+        self, name: str, snapshot_name: str, bochs_override: str | None = None
+    ) -> int:
+        """Launch Bochs in native restore mode for one managed save state."""
+        with self.operation_lock(name):
+            config = self.load(name)
+            if self.is_running(name):
+                raise VMError("Stop the VM before restoring a snapshot.")
+            snapshot = self._inspect_snapshot(name, snapshot_name)
+            self.validate_disk_image(name, config)
+            self.validate_secondary_disk_image(name, config)
+            self.validate_floppy_image(name, config)
+            self.validate_floppy_b_image(name, config)
+            if config.iso_path:
+                self._validate_iso(config.iso_path)
+            executable = self.find_bochs(bochs_override)
+            if not executable:
+                raise VMError("Bochs was not found. Install it with: sudo apt install bochs bochs-sdl")
+            config_file = self.active_bochsrc_path(name).resolve()
+            # Bochs -r reads the saved config/state and does not load the ordinary bochsrc.
+            return self._spawn_bochs(
+                name, executable, [executable, "-r", snapshot.path],
+                config_file, mode="restore", restore_path=snapshot.path,
+            )
+
+    @staticmethod
+    def _process_matches(
+        argv: list[str], config_file: str, mode: str = "config",
+        restore_path: str | None = None,
+    ) -> bool:
+        if mode == "config":
+            return "-f" in argv and config_file in argv
+        if mode == "restore" and restore_path:
+            return any(
+                argument == "-r" and index + 1 < len(argv)
+                and argv[index + 1] == restore_path
+                for index, argument in enumerate(argv)
+            )
+        return False
+
+    @staticmethod
     def _process_start_ticks(pid: int) -> int | None:
         """Read Linux /proc starttime (stat field 22), robust to spaces in comm."""
         try:
@@ -1151,16 +1394,72 @@ class VMManager:
         except (ChildProcessError, OSError):
             pass
 
-    def _write_pid_record(self, name: str, pid: int, start_ticks: int,
-                          config_file: Path) -> None:
+    def _write_pid_record(
+        self, name: str, pid: int, start_ticks: int, config_file: Path,
+        mode: str = "config", restore_path: str | None = None,
+    ) -> None:
         path = self.vm_path(name) / "runtime/bochs.pid"
         temporary = path.with_suffix(".pid.tmp")
-        temporary.write_text(json.dumps({
+        record = {
             "pid": pid,
             "start_ticks": start_ticks,
             "config": str(config_file.resolve()),
-        }) + "\n", encoding="utf-8")
+            "mode": mode,
+        }
+        if restore_path is not None:
+            record["restore_path"] = str(Path(restore_path).resolve())
+        temporary.write_text(json.dumps(record) + "\n", encoding="utf-8")
         temporary.replace(path)
+
+    def _spawn_bochs(
+        self, name: str, executable: str, argv: list[str], config_file: Path,
+        *, mode: str = "config", restore_path: str | None = None,
+    ) -> int:
+        log = self.vm_path(name) / "logs/launcher.log"
+        try:
+            with log.open("ab") as output:
+                actions = [
+                    (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                    (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
+                    (os.POSIX_SPAWN_DUP2, output.fileno(), 2),
+                    (os.POSIX_SPAWN_CLOSE, output.fileno()),
+                ]
+                pid = os.posix_spawn(
+                    executable, argv, os.environ.copy(),
+                    file_actions=actions, setsid=True,
+                )
+        except (AttributeError, OSError) as exc:
+            raise VMError(f"Could not launch Bochs: {exc}") from exc
+
+        start_ticks = self._process_start_ticks(pid)
+        live_argv = self._process_cmdline(pid)
+        if (
+            start_ticks is None
+            or not self._process_matches(
+                live_argv, str(config_file.resolve()), mode, restore_path
+            )
+        ):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            self._reap_child(pid)
+            raise VMError(
+                "Could not verify the launched Bochs process identity; it was stopped for safety."
+            )
+        try:
+            self._write_pid_record(
+                name, pid, start_ticks, config_file, mode=mode,
+                restore_path=restore_path,
+            )
+        except OSError as exc:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            self._reap_child(pid)
+            raise VMError(f"Could not record the Bochs process identity: {exc}") from exc
+        return pid
 
     def _running_pid(self, name: str) -> int | None:
         self.load(name)
@@ -1225,63 +1524,25 @@ class VMManager:
             return self._start_locked(name, bochs_override)
 
     def _start_locked(self, name: str, bochs_override: str | None = None) -> int:
-        cfg = self.load(name)
+        config = self.load(name)
         if self.is_running(name):
             raise VMError(f"VM '{name}' appears to be running already.")
         executable = self.find_bochs(bochs_override)
         if not executable:
             raise VMError("Bochs was not found. Install it with: sudo apt install bochs bochs-sdl")
-        self.validate_disk_image(name, cfg)
-        self.validate_secondary_disk_image(name, cfg)
-        self.validate_floppy_image(name, cfg)
-        self.validate_floppy_b_image(name, cfg)
-        self.write_bochsrc(cfg)
+        self.validate_disk_image(name, config)
+        self.validate_secondary_disk_image(name, config)
+        self.validate_floppy_image(name, config)
+        self.validate_floppy_b_image(name, config)
+        self.write_bochsrc(config)
         config_file = self.active_bochsrc_path(name).resolve()
         try:
             self.validate_bochsrc_for_vm(name, config_file.read_text(encoding="utf-8"))
         except OSError as exc:
             raise VMError(f"Could not read the active Bochs configuration: {exc}") from exc
-        log = self.vm_path(name) / "logs/launcher.log"
-        # ROM paths live in the generated config. Do not add command-line
-        # overrides here: that would silently override a user's custom ROM
-        # selections in bochsrc.custom.
-        argv = [executable, "-q", "-f", str(config_file)]
-        try:
-            with log.open("ab") as output:
-                # Use posix_spawn rather than leaving a Popen object behind for
-                # a long-lived GUI process. The child inherits only its log
-                # streams and /dev/null stdin, and starts in its own session.
-                actions = [
-                    (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
-                    (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
-                    (os.POSIX_SPAWN_DUP2, output.fileno(), 2),
-                    (os.POSIX_SPAWN_CLOSE, output.fileno()),
-                ]
-                pid = os.posix_spawn(
-                    executable, argv, os.environ.copy(),
-                    file_actions=actions, setsid=True,
-                )
-        except (AttributeError, OSError) as exc:
-            raise VMError(f"Could not launch Bochs: {exc}") from exc
-        start_ticks = self._process_start_ticks(pid)
-        live_argv = self._process_cmdline(pid)
-        if (start_ticks is None or "-f" not in live_argv or str(config_file) not in live_argv):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            self._reap_child(pid)
-            raise VMError("Could not verify the launched Bochs process identity; it was stopped for safety.")
-        try:
-            self._write_pid_record(name, pid, start_ticks, config_file)
-        except OSError as exc:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            self._reap_child(pid)
-            raise VMError(f"Could not record the Bochs process identity: {exc}") from exc
-        return pid
+        return self._spawn_bochs(
+            name, executable, [executable, "-q", "-f", str(config_file)], config_file
+        )
 
     def stop(self, name: str) -> None:
         with self.operation_lock(name):
@@ -1300,7 +1561,14 @@ class VMManager:
                 str((self.vm_path(name) / "bochsrc").resolve()),
                 str(self.custom_bochsrc_path(name).resolve()),
             }
-            if (record["pid"] != pid or config_file not in allowed_configs):
+            mode = record.get("mode", "config")
+            restore_path = record.get("restore_path")
+            if (
+                record["pid"] != pid or config_file not in allowed_configs
+                or mode not in {"config", "restore"}
+                or (mode == "restore" and not isinstance(restore_path, str))
+                or (mode == "config" and restore_path is not None)
+            ):
                 raise ValueError("process identity changed")
             if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
                 try:
@@ -1313,22 +1581,34 @@ class VMManager:
                     try:
                         # A pidfd pins the process identity, preventing a PID
                         # reuse race between verification and signal delivery.
-                        if (self._process_start_ticks(pid) != expected_start or
-                                config_file not in self._process_cmdline(pid)):
+                        if (
+                            self._process_start_ticks(pid) != expected_start
+                            or not self._process_matches(
+                                self._process_cmdline(pid), config_file, mode, restore_path
+                            )
+                        ):
                             raise VMError("Bochs process identity changed; refusing to signal an unrelated process.")
                         signal.pidfd_send_signal(pidfd, signal.SIGTERM)
                     finally:
                         os.close(pidfd)
                 else:
-                    if (self._process_start_ticks(pid) != expected_start or
-                            config_file not in self._process_cmdline(pid)):
+                    if (
+                        self._process_start_ticks(pid) != expected_start
+                        or not self._process_matches(
+                            self._process_cmdline(pid), config_file, mode, restore_path
+                        )
+                    ):
                         raise VMError("Bochs process identity changed; refusing to signal an unrelated process.")
                     os.kill(pid, signal.SIGTERM)
             else:
                 # Older Linux kernels without pidfds get a last-moment identity
                 # check before the traditional signal call.
-                if (self._process_start_ticks(pid) != expected_start or
-                        config_file not in self._process_cmdline(pid)):
+                if (
+                    self._process_start_ticks(pid) != expected_start
+                    or not self._process_matches(
+                        self._process_cmdline(pid), config_file, mode, restore_path
+                    )
+                ):
                     raise VMError("Bochs process identity changed; refusing to signal an unrelated process.")
                 os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
