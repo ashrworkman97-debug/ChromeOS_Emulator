@@ -42,7 +42,7 @@ by an interpreted CPU core on a low-power Chromebook.
 The core uses only Python's standard library. From the repository root:
 
 ```sh
-PYTHONPATH=src python3 -m unittest tests.test_why_engine -v
+PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_why_engine.py' -v
 ```
 
 Why Edition is designed to run as a native Linux application inside ChromeOS's
