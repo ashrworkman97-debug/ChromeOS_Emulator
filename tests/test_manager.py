@@ -771,6 +771,103 @@ class ManagerTests(unittest.TestCase):
 
 
 
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.manager = VMManager(self.root / "vms")
+
+    def _make_snapshot(self, name="snapshot-vm"):
+        config = self.manager.create(name, memory_mib=128, disk_gib=1)
+        with patch.object(
+            self.manager, "_find_bios",
+            side_effect=[Path("/mock/BIOS-bochs-latest"), Path("/mock/vgabios/vgabios.bin")],
+        ):
+            active_config = self.manager.write_bochsrc(config)
+        with patch.object(self.manager, "is_running", return_value=True):
+            snapshot_dir = self.manager.prepare_snapshot(name, "before-install")
+        saved_config = active_config.read_text(encoding="utf-8")
+        (snapshot_dir / "config").write_text(saved_config, encoding="utf-8")
+        (snapshot_dir / "logopts").write_text("snapshot log options\n", encoding="utf-8")
+        (snapshot_dir / "cpu0").write_bytes(b"Bochs CPU/device state")
+        return config, snapshot_dir
+
+    def test_prepare_snapshot_requires_running_vm_and_creates_private_folder(self):
+        self.manager.create("snapshot-stopped", memory_mib=128, disk_gib=1)
+        with patch.object(self.manager, "is_running", return_value=False):
+            with self.assertRaisesRegex(VMError, "Boot the VM"):
+                self.manager.prepare_snapshot("snapshot-stopped")
+        config, snapshot_dir = self._make_snapshot("snapshot-running")
+        self.assertEqual(snapshot_dir.parent, self.manager.vm_path(config.name) / "snapshots")
+        self.assertTrue(snapshot_dir.is_dir())
+        manifest = json.loads(
+            (snapshot_dir / ".chromeos-vm-studio-snapshot.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["vm_name"], config.name)
+        self.assertEqual(manifest["snapshot_name"], snapshot_dir.name)
+        self.assertEqual(len(manifest["profile_sha256"]), 64)
+        self.assertTrue((snapshot_dir / "config").exists())
+
+    def test_list_snapshots_requires_bochs_state_files_and_reports_size(self):
+        _config, snapshot_dir = self._make_snapshot()
+        snapshots = self.manager.list_snapshots("snapshot-vm")
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0].name, snapshot_dir.name)
+        self.assertEqual(snapshots[0].path, str(snapshot_dir.resolve()))
+        self.assertGreater(snapshots[0].size_bytes, 0)
+
+        (snapshot_dir / "cpu0").unlink()
+        self.assertEqual(self.manager.list_snapshots("snapshot-vm"), [])
+
+    def test_snapshot_restore_refuses_profile_changes_and_unsafe_payloads(self):
+        config, snapshot_dir = self._make_snapshot("snapshot-profile")
+        self.manager.update_profile(config.name, 256, config.cpu_ips, None)
+        with self.assertRaisesRegex(VMError, "different VM profile"):
+            self.manager._inspect_snapshot(config.name, snapshot_dir.name)
+
+        config2, snapshot_dir2 = self._make_snapshot("snapshot-symlink")
+        outside = self.root / "outside-state"
+        outside.write_bytes(b"outside")
+        (snapshot_dir2 / "escape").symlink_to(outside)
+        with self.assertRaisesRegex(VMError, "private regular files"):
+            self.manager._inspect_snapshot(config2.name, snapshot_dir2.name)
+
+    def test_restore_snapshot_launches_with_native_r_mode_and_tracks_stop(self):
+        config, snapshot_dir = self._make_snapshot("snapshot-restore")
+        fake = self.root / "fake-bochs-restore"
+        args_file = self.root / "restore-args.txt"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys, time\n"
+            f"pathlib.Path({str(args_file)!r}).write_text(chr(10).join(sys.argv[1:]) + chr(10))\n"
+            "time.sleep(30)\n"
+        )
+        fake.chmod(0o755)
+        with patch.object(self.manager, "find_bochs", return_value=str(fake)):
+            pid = self.manager.restore_snapshot(config.name, snapshot_dir.name)
+        self.assertGreater(pid, 0)
+        deadline = time.monotonic() + 2
+        while not args_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(args_file.exists(), "mock Bochs did not record restore arguments")
+        self.assertEqual(args_file.read_text().splitlines(), ["-r", str(snapshot_dir.resolve())])
+        self.assertTrue(self.manager.is_running(config.name))
+        record = json.loads(
+            (self.manager.vm_path(config.name) / "runtime/bochs.pid").read_text(encoding="utf-8")
+        )
+        self.assertEqual(record["mode"], "restore")
+        self.assertEqual(record["restore_path"], str(snapshot_dir.resolve()))
+        self.manager.stop(config.name)
+        self.assertFalse(self.manager.is_running(config.name))
+
+    def test_restore_snapshot_refuses_a_running_vm(self):
+        config, snapshot_dir = self._make_snapshot("snapshot-busy")
+        with patch.object(self.manager, "is_running", return_value=True):
+            with self.assertRaisesRegex(VMError, "Stop the VM"):
+                self.manager.restore_snapshot(config.name, snapshot_dir.name)
+
+
 class IDEStorageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

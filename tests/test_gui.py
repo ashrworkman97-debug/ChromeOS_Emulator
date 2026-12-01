@@ -188,6 +188,31 @@ class BackupProgressUITests(unittest.TestCase):
         app._set_backup_busy.assert_any_call(False)
 
 
+class SnapshotUITests(unittest.TestCase):
+    def test_prepare_snapshot_explains_native_bochs_suspend_workflow(self):
+        from types import SimpleNamespace
+
+        app = ChromeOSVMStudio.__new__(ChromeOSVMStudio)
+        app.root = Mock()
+        app.manager = Mock()
+        app.status = Mock()
+        app.selected_name = Mock(return_value="dos-test")
+        app.manager.prepare_snapshot.return_value = Path("/private/vms/dos-test/snapshots/checkpoint")
+        app.manager.load.return_value = SimpleNamespace(
+            memory_mib=512, disk_gib=8, secondary_disk_gib=2
+        )
+        with patch("chromeos_vm.gui.simpledialog.askstring", return_value="checkpoint"):
+            with patch("chromeos_vm.gui.messagebox.showinfo") as info:
+                app.prepare_snapshot()
+        app.manager.prepare_snapshot.assert_called_once_with("dos-test", "checkpoint")
+        message = info.call_args.args[1]
+        self.assertIn("Suspend", message)
+        self.assertIn("F7", message)
+        self.assertIn("Shift+S", message)
+        self.assertIn("/private/vms/dos-test/snapshots/checkpoint", message)
+        self.assertIn("10 GiB", message)
+
+
 class CloneUITests(unittest.TestCase):
     def test_clone_prompts_for_name_and_runs_copy_off_the_tk_thread(self):
         from types import SimpleNamespace

@@ -137,6 +137,36 @@ class IDEStorageCLITests(unittest.TestCase):
                 self.assertNotEqual(clone.disk_path, source.disk_path)
                 self.assertEqual(Path(clone.disk_path).read_bytes()[:14], b"clone CLI data")
 
+    def test_native_snapshot_cli_commands_are_wired(self):
+        from types import SimpleNamespace
+        from unittest.mock import ANY, patch
+
+        prepared = Path(self.temp.name) / "vms" / "cli-vm" / "snapshots" / "checkpoint"
+        with patch.object(VMManager, "prepare_snapshot", return_value=prepared) as prepare:
+            result, output = self.run_cli("prepare-snapshot", "cli-vm", "--label", "checkpoint")
+        self.assertEqual(result, 0)
+        self.assertIn(str(prepared), output)
+        self.assertIn("Suspend", output)
+        prepare.assert_called_once()
+
+        item = SimpleNamespace(
+            name="checkpoint-20261201-120000",
+            created_at="2026-12-01T12:00:00Z",
+            size_bytes=1024,
+            path=str(prepared),
+        )
+        with patch.object(VMManager, "list_snapshots", return_value=[item]) as listing:
+            result, output = self.run_cli("list-snapshots", "cli-vm")
+        self.assertEqual(result, 0)
+        self.assertIn(item.name, output)
+        listing.assert_called_once_with(ANY, "cli-vm")
+
+        with patch.object(VMManager, "restore_snapshot", return_value=4321) as restore:
+            result, output = self.run_cli("restore-snapshot", "cli-vm", item.name)
+        self.assertEqual(result, 0)
+        self.assertIn("PID 4321", output)
+        restore.assert_called_once_with(ANY, "cli-vm", item.name)
+
     def test_export_and_import_commands_are_wired(self):
         from types import SimpleNamespace
         from unittest.mock import patch

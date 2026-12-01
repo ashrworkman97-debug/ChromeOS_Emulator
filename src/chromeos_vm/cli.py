@@ -69,6 +69,16 @@ def build_parser() -> argparse.ArgumentParser:
     clone = cmds.add_parser("clone", help="clone a stopped VM into an independent VM")
     clone.add_argument("source", help="name of the existing source VM")
     clone.add_argument("name", help="new name for the cloned VM")
+    prepare_snapshot = cmds.add_parser(
+        "prepare-snapshot", help="prepare a folder for Bochs' native Suspend/save-state action"
+    )
+    prepare_snapshot.add_argument("name")
+    prepare_snapshot.add_argument("--label", default="snapshot")
+    list_snapshots = cmds.add_parser("list-snapshots", help="list complete compatible Bochs save states")
+    list_snapshots.add_argument("name")
+    restore_snapshot = cmds.add_parser("restore-snapshot", help="restore a Bochs save state in a new emulator process")
+    restore_snapshot.add_argument("name")
+    restore_snapshot.add_argument("snapshot")
     cmds.add_parser("list", help="list virtual machines")
     delete = cmds.add_parser("delete", help="delete a stopped VM and its disk")
     delete.add_argument("name")
@@ -136,6 +146,26 @@ def main(argv: list[str] | None = None) -> int:
                 "external ISO/floppy media remain shared at their saved paths. "
                 "Custom Bochs config, logs, and runtime state were not copied."
             )
+        elif args.command == "prepare-snapshot":
+            destination = manager.prepare_snapshot(args.name, args.label)
+            print(f"Prepared Bochs save-state folder: {destination}")
+            print(
+                "In the Bochs window, wait until the guest is idle, click Suspend, "
+                "and select this existing folder. With the generated SDL2 config, "
+                "F7 then Shift+S also activates Suspend."
+            )
+        elif args.command == "list-snapshots":
+            snapshots = manager.list_snapshots(args.name)
+            if not snapshots:
+                print("No complete compatible snapshots. Prepare a folder while the VM is running, then use Bochs Suspend.")
+            for snapshot in snapshots:
+                print(
+                    f"{snapshot.name}: {snapshot.created_at}, "
+                    f"{snapshot.size_bytes:,} bytes, {snapshot.path}"
+                )
+        elif args.command == "restore-snapshot":
+            pid = manager.restore_snapshot(args.name, args.snapshot)
+            print(f"Started {args.name} from snapshot {args.snapshot}; Bochs PID {pid}.")
         elif args.command == "export":
             backup = export_vm(manager, args.name, args.destination)
             print(

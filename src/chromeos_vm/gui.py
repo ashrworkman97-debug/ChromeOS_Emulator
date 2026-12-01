@@ -157,6 +157,8 @@ class ChromeOSVMStudio:
                    command=self.start_vm).pack(fill="x", pady=3)
         ttk.Button(action_panel, text="■  Stop", style="Action.TButton",
                    command=self.stop_vm).pack(fill="x", pady=3)
+        ttk.Button(action_panel, text="Snapshots…", style="Action.TButton",
+                   command=self.show_snapshots).pack(fill="x", pady=3)
 
         ttk.Separator(action_panel).pack(fill="x", pady=10)
         ttk.Label(action_panel, text="DEVICES & FILES",
@@ -415,6 +417,136 @@ class ChromeOSVMStudio:
             self._status(f"Stop signal sent to {name}.")
         except VMError as exc:
             messagebox.showerror("Could not stop VM", str(exc), parent=self.root)
+
+    def prepare_snapshot(self, name: str | None = None, parent=None) -> None:
+        """Prepare a private target directory for Bochs' native Suspend action."""
+        name = name or self.selected_name()
+        if not name:
+            self._status("Select a virtual machine first.")
+            return
+        label = simpledialog.askstring(
+            "Prepare save state",
+            "Snapshot label (letters, numbers, - and _):",
+            initialvalue="checkpoint",
+            parent=parent or self.root,
+        )
+        if label is None:
+            return
+        try:
+            destination = self.manager.prepare_snapshot(name, label)
+            config = self.manager.load(name)
+        except (VMError, OSError) as exc:
+            messagebox.showerror("Could not prepare snapshot", str(exc), parent=parent or self.root)
+            return
+
+        disk_gib = config.disk_gib + (config.secondary_disk_gib or 0)
+        message = (
+            "In the guest's Bochs window, wait until the guest is idle, then click "
+            "the Suspend button in Bochs' header bar. With the generated SDL2 config, "
+            "you can alternatively press F7 and then Shift+S.\n\n"
+            "When Bochs asks for a folder, choose this existing folder:\n"
+            f"{destination}\n\n"
+            "Wait for Bochs to finish writing the state files. If it asks whether to "
+            "continue after saving, choose Yes to keep the guest running. Then return "
+            "to Snapshots… and press Refresh.\n\n"
+            "Bochs saves CPU, memory, device, and hard-disk image state. Allow roughly "
+            f"{disk_gib} GiB for the managed disk images plus {config.memory_mib} MiB "
+            "for memory and additional state. Actual storage use depends on the disk "
+            "images and filesystem."
+        )
+        messagebox.showinfo("Save state in Bochs", message, parent=parent or self.root)
+        self._status(f"Prepared Bochs save-state folder for {name}.")
+
+    def show_snapshots(self) -> None:
+        name = self.selected_name()
+        if not name:
+            self._status("Select a virtual machine first.")
+            return
+        try:
+            self.manager.load(name)
+        except VMError as exc:
+            messagebox.showerror("Could not open snapshots", str(exc), parent=self.root)
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"{name} · Snapshots")
+        dialog.transient(self.root)
+        dialog.geometry("660x390")
+        dialog.minsize(520, 320)
+        frame = ttk.Frame(dialog, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(
+            frame, text="BOCHS SAVE STATES",
+            font=("TkDefaultFont", 12, "bold"),
+        ).pack(anchor="w")
+        ttk.Label(
+            frame,
+            text="These are native Bochs CPU/RAM/device/disk checkpoints, not ZIP backups.",
+            wraplength=610,
+        ).pack(anchor="w", pady=(4, 12))
+
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill="both", expand=True)
+        snapshots_list = tk.Listbox(
+            list_frame, height=9, exportselection=False, selectmode="browse"
+        )
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=snapshots_list.yview)
+        snapshots_list.configure(yscrollcommand=scrollbar.set)
+        snapshots_list.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        items = []
+
+        def refresh_list() -> None:
+            nonlocal items
+            try:
+                items = self.manager.list_snapshots(name)
+            except (VMError, OSError) as exc:
+                messagebox.showerror("Could not list snapshots", str(exc), parent=dialog)
+                items = []
+            snapshots_list.delete(0, "end")
+            for item in items:
+                size_gib = item.size_bytes / (1024 ** 3)
+                snapshots_list.insert(
+                    "end", f"{item.name}  ·  {item.created_at}  ·  {size_gib:.2f} GiB"
+                )
+            if not items:
+                snapshots_list.insert("end", "No complete, compatible snapshots yet.")
+
+        def prepare() -> None:
+            self.prepare_snapshot(name, dialog)
+            refresh_list()
+
+        def restore() -> None:
+            selection = snapshots_list.curselection()
+            if not selection or not items:
+                self._status("Select a complete snapshot first.")
+                return
+            item = items[selection[0]]
+            if not messagebox.askyesno(
+                "Restore Bochs snapshot",
+                "Restoring this checkpoint rewinds the VM's managed hard-disk images. "
+                "Changes made after the checkpoint will be lost. Make a separate ZIP "
+                "backup first if you need to preserve the current disk contents. Continue?",
+                parent=dialog,
+            ):
+                return
+            try:
+                pid = self.manager.restore_snapshot(name, item.name)
+            except (VMError, OSError) as exc:
+                messagebox.showerror("Could not restore snapshot", str(exc), parent=dialog)
+                return
+            self._status(f"Restoring {name} from {item.name} in a Bochs window (PID {pid}).")
+            dialog.destroy()
+            self.refresh()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(12, 0))
+        ttk.Button(buttons, text="Prepare snapshot folder…", command=prepare).pack(side="left")
+        ttk.Button(buttons, text="Refresh", command=refresh_list).pack(side="left", padx=6)
+        ttk.Button(buttons, text="Restore selected", style="Accent.TButton",
+                   command=restore).pack(side="right")
+        ttk.Button(buttons, text="Close", command=dialog.destroy).pack(side="right", padx=6)
+        refresh_list()
 
     def edit_vm(self) -> None:
         """Edit a stopped VM's CPU, chipset, CD-ROM IDE position and media."""

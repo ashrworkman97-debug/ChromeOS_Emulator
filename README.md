@@ -68,6 +68,16 @@ Backups do **not** bundle guest OS installation media, attached ISO/floppy files
 
 App-managed **Boot**, **Stop**, **Delete**, and **Export backup** operations use a non-blocking per-VM advisory lock under `~/.local/share/chromeos-vm-studio/.locks/`. This coordinates separate GUI and CLI processes: a conflicting action reports that the VM is busy instead of starting Bochs during an export or deleting files being copied. The lock folder is kept outside individual VM folders so deleting a VM cannot unlink a lock that another process is waiting on. The default Crostini home filesystem supports Linux `flock`; custom VM storage locations must also support advisory file locking. Launching Bochs manually outside ChromeOS VM Studio bypasses this coordination, so do not manually start a guest while exporting its disks.
 
+## Native Bochs save states
+
+Bochs provides a real save/restore facility for CPU, memory, devices, log options, and hard-disk image state. Select a running VM and open **Snapshots…**, then choose **Prepare snapshot folder…**. In the VM's own Bochs window, wait until the guest is idle and click the **Suspend** header-bar control. With the generated SDL2 configuration, the keyboard shortcut is **F7**, then **Shift+S**. Select the existing folder shown by VM Studio and wait for Bochs to finish writing the state files. If Bochs asks whether to continue after saving, choose Yes to keep the guest running. Return to Snapshots… and choose **Refresh**.
+
+To restore, stop the VM, select a complete snapshot, and choose **Restore selected**. VM Studio launches Bochs with its documented -r SNAPSHOT_DIRECTORY option; Bochs reads the saved configuration and state rather than the normal bochsrc. The snapshot is tied to the VM profile and managed disk paths that existed when it was prepared. If those settings change, restore is refused until the original profile is restored. Snapshot folders stay inside the VM's private snapshots/ directory.
+
+**Important:** a Bochs save state is not the same as a ZIP backup. Bochs saves hard-disk image state as well as CPU/RAM/device state. Restoring rewinds the managed guest disk images, so changes made after the checkpoint are lost. Make a separate ZIP export first if you need to preserve the current disk contents. Save states can consume substantial storage (roughly the logical size of the managed disks plus guest RAM and state overhead); do not create one without enough free space. Snapshots are not included in ZIP backup/restore or VM cloning. The current managed configuration uses flat raw disks; Bochs documents that its vvfat disk mode does not support save/restore.
+
+See the upstream [Bochs save/restore manual](https://bochs.sourceforge.io/doc/docbook/user/using-save-restore.html) and [Bochs command-mode controls](https://bochs.sourceforge.io/doc/docbook/user/textconfig.html).
+
 ## Clone a VM
 
 Select a stopped VM and choose **Clone VM…**, or run:
@@ -184,7 +194,7 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) and [ARCHITECTURE.md](ARCHITECTURE.md) 
 1. Native Crostini desktop manager, VM library, sparse raw disks, Bochs GUI launch/stop, logs, ISO selection/ejection, editable RAM/CPU settings, and confirmed deletion. (Implemented; CI GUI smoke-tested.)
 2. Extend hardware configuration (machine family, display, IDE/ATA device choices, removable-media behavior, and optional audio). (Pre-defined CPU model and PCI chipset selection, read-only floppy A/B media, two-channel IDE storage, selectable CD-ROM placement, BIOS boot priority, and optional SB16/PC-speaker audio are implemented; broader device selection remains.)
 3. Verified Bochs process identity, safe legacy PID migration, pidfd-aware stop signaling, stale-marker cleanup, editable custom bochsrc files, static validation, and non-destructive VM diagnostics in the GUI/CLI. (Implemented and tested.) Diagnostics report disk/media/firmware/config health and explain guest shutdown behavior.
-4. Save-state/snapshot support only if Bochs exposes a reliable supported interface; no snapshot claim yet.
+4. Native Bochs save-state/snapshot support. (Implemented using Bochs' documented Suspend and -r restore interface; snapshots are profile-bound and restore rewinds managed disk images. They are separate from ZIP backups/clones.)
 5. ZIP backup/export, safe restore, and same-host cloning of managed raw disks, including detached secondary-disk data. (Implemented; disk resizing remains future work.)
 6. Evaluate an optional accelerated non-QEMU KVM backend only for compatible guests on hosts that actually expose nested KVM.
 7. Expand guest-specific regression coverage on representative Chromebook hardware and packaging polish. (The project owner has already verified guest OS boot on a physical Chromebook through Crostini; repeatable automated per-guest tests remain future work.)

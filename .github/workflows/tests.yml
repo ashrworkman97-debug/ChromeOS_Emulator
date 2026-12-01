@@ -41,6 +41,7 @@ jobs:
               assert vga_bios == Path("/usr/share/vgabios/vgabios.bin").resolve(), vga_bios
               vm = manager.create("rom-smoke", memory_mib=128, disk_gib=1)
               config = manager.render_bochsrc(vm)
+              assert "display_library: sdl2, options=cmdmode" in config
               assert f'romimage: file="{system_bios}"' in config
               assert f'vgaromimage: file="{vga_bios}"' in config
               print(f"System BIOS: {system_bios}")
@@ -366,6 +367,7 @@ jobs:
               assert "Diagnostics…" in button_labels
               assert "Import backup…" in button_labels
               assert "Export backup…" in button_labels
+              assert "Snapshots…" in button_labels
 
               # Exercise the actual create dialog and confirm chipset choices
               # are presented by native Tk widgets, not just manager APIs.

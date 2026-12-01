@@ -23,6 +23,7 @@
 | Managed disk safety | Pre-boot private-path, regular-file, link-count, and exact-size checks |
 | Backup/restore | Stopped-VM ZIP export and safe no-overwrite restore; atomic destination-directory claim prevents replacement of a concurrently-created empty folder; `vm.json` is published last; sparse holes recreated where supported; external ISO/floppy media and custom config excluded; native GUI shows logical disk-byte progress for export and restore |
 | Clone | Stopped-VM copy through the validated backup/restore pipeline; independent managed disks (including detached disk2.raw); external media paths retained; custom config/logs/runtime excluded |
+| Save states | Bochs native Suspend saves CPU/RAM/devices and disk-image state under each VM's private snapshots/ folder; restore uses Bochs -r; profile-bound; restore rewinds managed disks; not included in ZIP backup/clone; vvfat unsupported |
 | Lifecycle coordination | Non-blocking per-VM Linux `flock` serializes app-managed Boot, Stop, Delete, and Export across GUI/CLI processes; custom storage must support advisory locks |
 
 ## Crostini
