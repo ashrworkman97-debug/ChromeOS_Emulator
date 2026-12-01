@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from chromeos_vm.gui import ChromeOSVMStudio

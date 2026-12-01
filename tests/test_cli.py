@@ -159,13 +159,13 @@ class IDEStorageCLITests(unittest.TestCase):
             result, output = self.run_cli("list-snapshots", "cli-vm")
         self.assertEqual(result, 0)
         self.assertIn(item.name, output)
-        listing.assert_called_once_with(ANY, "cli-vm")
+        listing.assert_called_once_with("cli-vm")
 
         with patch.object(VMManager, "restore_snapshot", return_value=4321) as restore:
             result, output = self.run_cli("restore-snapshot", "cli-vm", item.name)
         self.assertEqual(result, 0)
         self.assertIn("PID 4321", output)
-        restore.assert_called_once_with(ANY, "cli-vm", item.name)
+        restore.assert_called_once_with("cli-vm", item.name)
 
     def test_export_and_import_commands_are_wired(self):
         from types import SimpleNamespace
