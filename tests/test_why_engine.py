@@ -69,10 +69,49 @@ class WhyCpuTests(unittest.TestCase):
         self.assertEqual(cpu.regs["AX"], 1)
         self.assertTrue(cpu.flags & CF)
 
-    def test_unimplemented_memory_addressing_is_explicit(self):
-        cpu = self.cpu_with(bytes.fromhex("8B 06 00 00"))
-        with self.assertRaises(WhyError):
-            cpu.step()
+    def test_direct_address_mov_word(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "B8 34 12 89 06 00 02 8B 06 00 02 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x1234)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0x1234)
+
+    def test_bx_based_memory_operands(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B8 EF BE 89 07 B8 00 00 8B 07 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xBEEF)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0xBEEF)
+
+    def test_bp_address_uses_ss_and_signed_disp8(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "B8 5A A5 89 42 02 8B 42 02 F4"
+        ))
+        cpu.segs["SS"] = 0x100
+        cpu.regs["BP"] = 0x20
+        cpu.regs["SI"] = 4
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xA55A)
+        self.assertEqual(cpu.memory.read16(0x100, 0x26), 0xA55A)
+
+    def test_byte_mov_and_add_memory(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B0 FF 88 07 B0 01 00 07 8A 07 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0)
+        self.assertTrue(cpu.flags & CF)
+        self.assertEqual(cpu.memory.read8(0, 0x0200), 0)
+
+    def test_memory_cmp_does_not_write_operand(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B8 34 12 89 07 B8 34 12 39 07 F4"
+        ))
+        cpu.run()
+        self.assertTrue(cpu.flags & ZF)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0x1234)
 
     def test_unknown_opcode_is_reported_with_location(self):
         cpu = self.cpu_with(bytes.fromhex("0F"))
