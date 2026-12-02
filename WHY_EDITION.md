@@ -11,7 +11,9 @@ The initial core provides:
 - 1 MiB of byte-addressable memory and 20-bit real-mode address wrapping
 - 16-bit general and segment registers
 - segmented physical-address calculation
-- a small documented subset of 8086 instructions
+- 16-bit ModRM effective-address decoding (all original 8086 base/index combinations)
+- DS/SS default segment selection and direct, disp8, and disp16 addressing
+- byte/word MOV and register-memory ADD, SUB, XOR, CMP forms
 - arithmetic flags, stack operations, near calls/returns, and short branches
 - an explicit interrupt-handler hook; no pretend BIOS implementation
 - deterministic instruction stepping and an instruction-count limit
@@ -23,8 +25,9 @@ producing incorrect guest state.
 
 ## Roadmap
 
-1. 8086 interpreter and unit tests (current).
-2. Complete 8086 addressing modes, prefixes, string instructions, and accurate flags.
+1. Initial 8086 interpreter and unit tests (implemented; branch CI result not yet visible).
+2. Finish arithmetic-immediate/group opcodes, segment overrides, and prefix handling.
+3. Complete string instructions and validate flags against instruction-level test vectors.
 3. Memory bus and x86 I/O-port abstraction.
 4. BIOS firmware layer and reset/boot-vector behavior.
 5. PIC/PIT, keyboard controller, VGA text mode, and IDE/ATA device models.
