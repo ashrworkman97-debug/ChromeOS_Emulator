@@ -80,11 +80,10 @@ class Memory:
 class CPU8086:
     """Small, testable 8086 real-mode interpreter.
 
-    Implemented instructions: NOP, HLT, MOV immediate/register, register-only
-    MOV/ADD/SUB/XOR/CMP, ADD/SUB/CMP AX-immediate, INC/DEC, PUSH/POP,
-    near CALL/RET, short/near JMP, JZ/JNZ, CLI/STI, CLD/STD, and INT hooks.
-    Memory ModRM addressing, interrupts/BIOS, I/O ports, and peripherals are
-    intentionally not implemented yet.
+    Implemented instructions include immediate/register MOV, 8086 16-bit
+    effective-address forms for MOV and register/memory arithmetic, arithmetic
+    immediates, stack/control-flow operations, and basic flag controls.
+    BIOS, port I/O, prefixes, and peripherals remain outside this milestone.
     """
 
     def __init__(
@@ -179,6 +178,67 @@ class CPU8086:
             raise WhyError("Why Edition's first CPU milestone supports register-only ModRM operands")
         return (modrm >> 3) & 7, modrm & 7
 
+    def _decode_modrm(self) -> tuple[int, int, int]:
+        modrm = self._fetch8()
+        return (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
+
+    def _effective_address(self, mod: int, rm: int) -> tuple[str, int]:
+        """Decode the original 8086 16-bit addressing matrix."""
+        if mod == 3:
+            raise ValueError("register ModRM does not have an effective address")
+        base_pairs = (
+            ("BX", "SI"), ("BX", "DI"), ("BP", "SI"), ("BP", "DI"),
+            ("SI", None), ("DI", None), ("BP", None), ("BX", None),
+        )
+        if mod == 0 and rm == 6:
+            offset = self._fetch16()
+            return "DS", offset
+        first, second = base_pairs[rm]
+        offset = self.regs[first]
+        if second:
+            offset += self.regs[second]
+        if mod == 1:
+            displacement = self._fetch8()
+            if displacement & 0x80:
+                displacement -= 0x100
+            offset += displacement
+        elif mod == 2:
+            displacement = self._fetch16()
+            if displacement & 0x8000:
+                displacement -= 0x10000
+            offset += displacement
+        segment = "SS" if first == "BP" else "DS"
+        return segment, offset & MASK16
+
+    def _read_rm(self, mod: int, rm: int, bits: int) -> int:
+        if mod == 3:
+            return self.regs[REG16[rm]] if bits == 16 else self._get_reg8(rm)
+        segment, offset = self._effective_address(mod, rm)
+        return (self.memory.read16(segment, offset) if bits == 16
+                else self.memory.read8(segment, offset))
+
+    def _write_rm(self, mod: int, rm: int, bits: int, value: int) -> None:
+        if mod == 3:
+            if bits == 16:
+                self.regs[REG16[rm]] = value & MASK16
+            else:
+                self._set_reg8(rm, value)
+            return
+        segment, offset = self._effective_address(mod, rm)
+        if bits == 16:
+            self.memory.write16(segment, offset, value)
+        else:
+            self.memory.write8(segment, offset, value)
+
+    def _read_reg(self, index: int, bits: int) -> int:
+        return self.regs[REG16[index]] if bits == 16 else self._get_reg8(index)
+
+    def _write_reg(self, index: int, bits: int, value: int) -> None:
+        if bits == 16:
+            self.regs[REG16[index]] = value & MASK16
+        else:
+            self._set_reg8(index, value)
+
     def _push(self, value: int) -> None:
         self.regs["SP"] = (self.regs["SP"] - 2) & MASK16
         self.memory.write16(self.segs["SS"], self.regs["SP"], value)
@@ -233,26 +293,41 @@ class CPU8086:
                 if opcode == 0x2D:
                     self.regs["AX"] = result
             return
-        if opcode in (0x89, 0x8B):  # MOV r/m16,r16 or r16,r/m16 (register form)
-            reg, rm = self._modrm_registers()
-            if opcode == 0x89:
-                self.regs[REG16[rm]] = self.regs[REG16[reg]]
+        if opcode in (0x88, 0x89, 0x8A, 0x8B):  # MOV r/m,r and r,r/m
+            mod, reg, rm = self._decode_modrm()
+            bits = 8 if opcode in (0x88, 0x8A) else 16
+            if opcode in (0x88, 0x89):
+                self._write_rm(mod, rm, bits, self._read_reg(reg, bits))
             else:
-                self.regs[REG16[reg]] = self.regs[REG16[rm]]
+                self._write_reg(reg, bits, self._read_rm(mod, rm, bits))
             return
-        if opcode in (0x01, 0x03, 0x29, 0x2B, 0x31, 0x33, 0x39, 0x3B):
-            reg, rm = self._modrm_registers()
-            dest_index, src_index = (rm, reg) if opcode in (0x01, 0x29, 0x31, 0x39) else (reg, rm)
-            left = self.regs[REG16[dest_index]]
-            right = self.regs[REG16[src_index]]
-            if opcode in (0x01, 0x03):
-                self.regs[REG16[dest_index]] = self._add(left, right, 16)
-            elif opcode in (0x29, 0x2B):
-                self.regs[REG16[dest_index]] = self._sub(left, right, 16)
-            elif opcode in (0x31, 0x33):
-                self.regs[REG16[dest_index]] = self._logic(left ^ right, 16)
+        if opcode in (
+            0x00, 0x01, 0x02, 0x03, 0x28, 0x29, 0x2A, 0x2B,
+            0x30, 0x31, 0x32, 0x33, 0x38, 0x39, 0x3A, 0x3B,
+        ):
+            mod, reg, rm = self._decode_modrm()
+            bits = 8 if (opcode & 1) == 0 else 16
+            direction = bool(opcode & 2)
+            operation = opcode & 0xF8
+            if direction:
+                left = self._read_reg(reg, bits)
+                right = self._read_rm(mod, rm, bits)
             else:
-                self._sub(left, right, 16)
+                left = self._read_rm(mod, rm, bits)
+                right = self._read_reg(reg, bits)
+            if operation == 0x00:
+                result = self._add(left, right, bits)
+            elif operation == 0x28:
+                result = self._sub(left, right, bits)
+            elif operation == 0x30:
+                result = self._logic(left ^ right, bits)
+            else:  # CMP: flags only
+                self._sub(left, right, bits)
+                return
+            if direction:
+                self._write_reg(reg, bits, result)
+            else:
+                self._write_rm(mod, rm, bits, result)
             return
         if opcode == 0xEB:  # JMP short
             displacement = self._fetch8()
