@@ -298,11 +298,17 @@ class CPU8086:
         if opcode in (0x80, 0x81, 0x83):  # Group 1 immediate arithmetic
             mod, extension, rm = self._decode_modrm()
             bits = 8 if opcode == 0x80 else 16
+            # 8086 encoding order is ModRM, displacement, then immediate.
+            ea = self._effective_address(mod, rm) if mod != 3 else None
             immediate = self._fetch8() if opcode in (0x80, 0x83) else self._fetch16()
             if opcode == 0x83 and immediate & 0x80:
                 immediate -= 0x100
             mask = (1 << bits) - 1
-            left = self._read_rm(mod, rm, bits)
+            if ea is None:
+                left = self._read_rm(mod, rm, bits)
+            else:
+                seg, off = ea
+                left = self.memory.read16(seg, off) if bits == 16 else self.memory.read8(seg, off)
             right = immediate & mask
             if extension == 0:  # ADD
                 result = self._add(left, right, bits)
@@ -323,7 +329,12 @@ class CPU8086:
             else:  # CMP, no destination write
                 self._sub(left, right, bits)
                 return
-            self._write_rm(mod, rm, bits, result)
+            if ea is None:
+                self._write_rm(mod, rm, bits, result)
+            elif bits == 16:
+                self.memory.write16(ea[0], ea[1], result)
+            else:
+                self.memory.write8(ea[0], ea[1], result)
             return
         if opcode in (0x05, 0x2D, 0x3D):  # ADD/SUB/CMP AX, imm16
             immediate = self._fetch16()
