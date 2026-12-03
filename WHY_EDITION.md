@@ -14,6 +14,8 @@ The initial core provides:
 - 16-bit ModRM effective-address decoding (all original 8086 base/index combinations)
 - DS/SS default segment selection and direct, disp8, and disp16 addressing
 - byte/word MOV and register-memory ADD, SUB, XOR, CMP forms
+- group-1 immediate ADD, OR, ADC, SBB, AND, SUB, XOR, and CMP
+- one-instruction ES/CS/SS/DS segment override prefixes
 - arithmetic flags, stack operations, near calls/returns, and short branches
 - an explicit interrupt-handler hook; no pretend BIOS implementation
 - deterministic instruction stepping and an instruction-count limit
@@ -26,14 +28,14 @@ producing incorrect guest state.
 ## Roadmap
 
 1. Initial 8086 interpreter and unit tests (implemented; branch CI result not yet visible).
-2. Finish arithmetic-immediate/group opcodes, segment overrides, and prefix handling.
-3. Complete string instructions and validate flags against instruction-level test vectors.
-3. Memory bus and x86 I/O-port abstraction.
-4. BIOS firmware layer and reset/boot-vector behavior.
-5. PIC/PIT, keyboard controller, VGA text mode, and IDE/ATA device models.
-6. Read a user-supplied boot sector and execute it on the custom CPU.
-7. Boot tiny DOS-compatible test media, then broaden compatibility incrementally.
-8. Add a native GUI backend selector for Why Edition only after its machine can
+2. Complete arithmetic and logical instruction families, prefixes, and string operations.
+3. Validate flags and instruction behavior against published test vectors.
+4. Memory bus and x86 I/O-port abstraction.
+5. BIOS firmware layer and reset/boot-vector behavior.
+6. PIC/PIT, keyboard controller, VGA text mode, and IDE/ATA device models.
+7. Read a user-supplied boot sector and execute it on the custom CPU.
+8. Boot tiny DOS-compatible test media, then broaden compatibility incrementally.
+9. Add a native GUI backend selector for Why Edition only after its machine can
    boot real guest code. Keep Bochs available as the separate established backend.
 
 The long-term goal is real x86 PC software emulation. Windows 10 compatibility is
