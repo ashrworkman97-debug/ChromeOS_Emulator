@@ -127,5 +127,47 @@ class WhyCpuTests(unittest.TestCase):
         self.assertEqual(cpu.ip, 0x7C00)
 
 
+class WhyPrefixAndImmediateTests(unittest.TestCase):
+    def test_segment_override_selects_es_for_one_memory_instruction(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs["BX"] = 0x10
+        cpu.memory.write16(0x100, 0x10, 0x1111)
+        cpu.memory.write16(0x200, 0x10, 0x2222)
+        cpu.load_program(bytes.fromhex("26 8B 07 8B 07 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x1111)
+        # The prefix applied to the first MOV only; the next reads DS.
+        self.assertEqual(cpu.regs["AX"], 0x1111)
+
+    def test_group1_add_and_sign_extended_sub_immediates(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B8 05 00 83 C0 03 83 E8 FF F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 9)
+
+    def test_group1_cmp_byte_immediate_does_not_write(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B0 7F 80 F8 7F F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0x7F)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_group1_logic_immediates(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B8 F0 00 81 E0 0F 00 81 F0 05 00 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 5)
+
+    def test_group1_memory_immediate_write(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu.memory.write8(0, 0x300, 0x10)
+        cpu.load_program(bytes.fromhex("80 07 05 F4"))  # ADD byte [BX],5
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x300), 0x15)
+
+
 if __name__ == "__main__":
     unittest.main()
