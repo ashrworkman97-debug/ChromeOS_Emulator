@@ -99,6 +99,7 @@ class CPU8086:
         self.halted = False
         self.instructions = 0
         self.interrupt_handlers = interrupt_handlers or {}
+        self.segment_override: str | None = None
 
     def load_program(self, code: bytes, segment: int = 0, offset: int = 0x7C00) -> None:
         self.memory.load(Memory.physical(segment, offset), code)
@@ -192,7 +193,7 @@ class CPU8086:
         )
         if mod == 0 and rm == 6:
             offset = self._fetch16()
-            return "DS", offset
+            return self.segment_override or "DS", offset
         first, second = base_pairs[rm]
         offset = self.regs[first]
         if second:
@@ -208,7 +209,7 @@ class CPU8086:
                 displacement -= 0x10000
             offset += displacement
         segment = "SS" if first == "BP" else "DS"
-        return segment, offset & MASK16
+        return self.segment_override or segment, offset & MASK16
 
     def _read_rm(self, mod: int, rm: int, bits: int) -> int:
         if mod == 3:
@@ -252,7 +253,17 @@ class CPU8086:
         if self.halted:
             return
         start_ip = self.ip
+        self.segment_override = None
         opcode = self._fetch8()
+        prefix_count = 0
+        segment_prefixes = {0x26: "ES", 0x2E: "CS", 0x36: "SS", 0x3E: "DS"}
+        while opcode in segment_prefixes:
+            prefix_count += 1
+            if prefix_count >= 15:
+                self.ip = start_ip
+                raise WhyError("instruction exceeds the 8086 15-byte maximum")
+            self.segment_override = segment_prefixes[opcode]
+            opcode = self._fetch8()
         self.instructions += 1
 
         if opcode == 0x90:  # NOP
@@ -283,6 +294,36 @@ class CPU8086:
             return
         if 0x58 <= opcode <= 0x5F:  # POP r16
             self.regs[REG16[opcode - 0x58]] = self._pop()
+            return
+        if opcode in (0x80, 0x81, 0x83):  # Group 1 immediate arithmetic
+            mod, extension, rm = self._decode_modrm()
+            bits = 8 if opcode == 0x80 else 16
+            immediate = self._fetch8() if opcode in (0x80, 0x83) else self._fetch16()
+            if opcode == 0x83 and immediate & 0x80:
+                immediate -= 0x100
+            mask = (1 << bits) - 1
+            left = self._read_rm(mod, rm, bits)
+            right = immediate & mask
+            if extension == 0:  # ADD
+                result = self._add(left, right, bits)
+            elif extension == 1:  # OR
+                result = self._logic(left | right, bits)
+            elif extension == 2:  # ADC
+                carry = 1 if self.flags & CF else 0
+                result = self._add(left, (right + carry) & mask, bits)
+            elif extension == 3:  # SBB
+                borrow = 1 if self.flags & CF else 0
+                result = self._sub(left, (right + borrow) & mask, bits)
+            elif extension == 4:  # AND
+                result = self._logic(left & right, bits)
+            elif extension == 5:  # SUB
+                result = self._sub(left, right, bits)
+            elif extension == 6:  # XOR
+                result = self._logic(left ^ right, bits)
+            else:  # CMP, no destination write
+                self._sub(left, right, bits)
+                return
+            self._write_rm(mod, rm, bits, result)
             return
         if opcode in (0x05, 0x2D, 0x3D):  # ADD/SUB/CMP AX, imm16
             immediate = self._fetch16()
