@@ -168,6 +168,41 @@ class CPU8086:
         self._set_szp(result, bits)
         return result
 
+    def _adc(self, left: int, right: int, bits: int) -> int:
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        left &= mask
+        right &= mask
+        carry = 1 if self.flags & CF else 0
+        full = left + right + carry
+        result = full & mask
+        self.flags &= ~(CF | OF | AF)
+        if full > mask:
+            self.flags |= CF
+        if (~(left ^ right) & (left ^ result) & sign) != 0:
+            self.flags |= OF
+        if (left ^ right ^ result) & 0x10:
+            self.flags |= AF
+        self._set_szp(result, bits)
+        return result
+
+    def _sbb(self, left: int, right: int, bits: int) -> int:
+        mask = (1 << bits) - 1
+        sign = 1 << (bits - 1)
+        left &= mask
+        right &= mask
+        borrow = 1 if self.flags & CF else 0
+        result = (left - right - borrow) & mask
+        self.flags &= ~(CF | OF | AF)
+        if left < right + borrow:
+            self.flags |= CF
+        if ((left ^ right) & (left ^ result) & sign) != 0:
+            self.flags |= OF
+        if (left ^ right ^ result) & 0x10:
+            self.flags |= AF
+        self._set_szp(result, bits)
+        return result
+
     def _logic(self, value: int, bits: int) -> int:
         self.flags &= ~(CF | OF | AF)
         self._set_szp(value, bits)
@@ -315,11 +350,9 @@ class CPU8086:
             elif extension == 1:  # OR
                 result = self._logic(left | right, bits)
             elif extension == 2:  # ADC
-                carry = 1 if self.flags & CF else 0
-                result = self._add(left, (right + carry) & mask, bits)
+                result = self._adc(left, right, bits)
             elif extension == 3:  # SBB
-                borrow = 1 if self.flags & CF else 0
-                result = self._sub(left, (right + borrow) & mask, bits)
+                result = self._sbb(left, right, bits)
             elif extension == 4:  # AND
                 result = self._logic(left & right, bits)
             elif extension == 5:  # SUB
