@@ -169,5 +169,40 @@ class WhyPrefixAndImmediateTests(unittest.TestCase):
         self.assertEqual(cpu.memory.read8(0, 0x300), 0x15)
 
 
+class WhyImmediateEncodingTests(unittest.TestCase):
+    def test_group1_displacement_precedes_immediate_in_encoding(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu.memory.write8(0, 0x302, 0x10)
+        cpu.load_program(bytes.fromhex("80 47 02 05 F4"))  # ADD byte [BX+2],5
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x302), 0x15)
+
+    def test_adc_propagates_carry_out(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 FF 80 D0 00 F4"))  # ADC AL,0
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0)
+        self.assertTrue(cpu.flags & CF)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_sbb_propagates_borrow(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 00 80 D8 00 F4"))  # SBB AL,0
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0xFF)
+        self.assertTrue(cpu.flags & CF)
+
+    def test_adc_signed_overflow(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 7F 80 D0 00 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0x80)
+        self.assertTrue(cpu.flags & OF)
+
+
 if __name__ == "__main__":
     unittest.main()
