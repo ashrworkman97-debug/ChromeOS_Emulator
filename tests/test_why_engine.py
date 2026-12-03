@@ -135,9 +135,9 @@ class WhyPrefixAndImmediateTests(unittest.TestCase):
         cpu.regs["BX"] = 0x10
         cpu.memory.write16(0x100, 0x10, 0x1111)
         cpu.memory.write16(0x200, 0x10, 0x2222)
-        cpu.load_program(bytes.fromhex("26 8B 07 8B 07 F4"))
+        cpu.load_program(bytes.fromhex("26 8B 07 89 C1 8B 07 F4"))
         cpu.run()
-        self.assertEqual(cpu.regs["AX"], 0x1111)
+        self.assertEqual(cpu.regs["CX"], 0x2222)
         # The prefix applied to the first MOV only; the next reads DS.
         self.assertEqual(cpu.regs["AX"], 0x1111)
 
