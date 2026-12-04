@@ -394,11 +394,23 @@ class CPU8086:
             bits = 8 if (opcode & 1) == 0 else 16
             direction = bool(opcode & 2)
             operation = opcode & 0xF8
+            # Resolve a memory effective address exactly once. Displacement
+            # bytes belong to the instruction stream; decoding them again
+            # during the write would advance IP into the next instruction.
+            ea = self._effective_address(mod, rm) if mod != 3 else None
             if direction:
                 left = self._read_reg(reg, bits)
-                right = self._read_rm(mod, rm, bits)
+                if ea is None:
+                    right = self._read_rm(mod, rm, bits)
+                else:
+                    right = (self.memory.read16(*ea) if bits == 16
+                             else self.memory.read8(*ea))
             else:
-                left = self._read_rm(mod, rm, bits)
+                if ea is None:
+                    left = self._read_rm(mod, rm, bits)
+                else:
+                    left = (self.memory.read16(*ea) if bits == 16
+                             else self.memory.read8(*ea))
                 right = self._read_reg(reg, bits)
             if operation == 0x00:
                 result = self._add(left, right, bits)
@@ -411,8 +423,12 @@ class CPU8086:
                 return
             if direction:
                 self._write_reg(reg, bits, result)
-            else:
+            elif ea is None:
                 self._write_rm(mod, rm, bits, result)
+            elif bits == 16:
+                self.memory.write16(ea[0], ea[1], result)
+            else:
+                self.memory.write8(ea[0], ea[1], result)
             return
         if opcode == 0xEB:  # JMP short
             displacement = self._fetch8()
