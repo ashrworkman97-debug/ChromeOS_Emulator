@@ -204,5 +204,43 @@ class WhyImmediateEncodingTests(unittest.TestCase):
         self.assertTrue(cpu.flags & OF)
 
 
+class WhyMemoryDestinationRegressionTests(unittest.TestCase):
+    def test_add_byte_memory_disp8_does_not_consume_next_opcode(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu._set_reg8(0, 5)
+        cpu.memory.write8(0, 0x302, 7)
+        # ADD byte [BX+2],AL ; MOV AH,0x42 ; HLT
+        cpu.load_program(bytes.fromhex("00 40 02 B4 42 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x302), 12)
+        self.assertEqual(cpu._get_reg8(4), 0x42)
+        self.assertTrue(cpu.halted)
+
+    def test_add_word_memory_disp16_does_not_consume_next_opcode(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x100
+        cpu.regs["AX"] = 0x0102
+        cpu.memory.write16(0, 0x120, 0x0203)
+        # ADD word [BX+0x20],AX ; MOV DX,0xBEEF ; HLT
+        cpu.load_program(bytes.fromhex("01 87 20 00 BA EF BE F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read16(0, 0x120), 0x0305)
+        self.assertEqual(cpu.regs["DX"], 0xBEEF)
+        self.assertTrue(cpu.halted)
+
+    def test_sub_memory_disp8_with_segment_override(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs["BX"] = 0x10
+        cpu._set_reg8(0, 3)
+        cpu.memory.write8(0x200, 0x12, 10)
+        cpu.load_program(bytes.fromhex("26 28 40 02 B4 77 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0x200, 0x12), 7)
+        self.assertEqual(cpu._get_reg8(4), 0x77)
+
+
 if __name__ == "__main__":
     unittest.main()
