@@ -14,7 +14,8 @@ The initial core provides:
 - 16-bit ModRM effective-address decoding (all original 8086 base/index combinations)
 - DS/SS default segment selection and direct, disp8, and disp16 addressing
 - byte/word MOV and register-memory ADD, SUB, XOR, CMP forms
-- group-1 immediate ADD, OR, ADC, SBB, AND, SUB, XOR, and CMP\n- accumulator-immediate byte/word forms of all eight ALU operations on AL/AX
+- group-1 immediate ADD, OR, ADC, SBB, AND, SUB, XOR, and CMP
+- accumulator-immediate byte/word forms of all eight ALU operations on AL/AX
 - one-instruction ES/CS/SS/DS segment override prefixes
 - arithmetic flags, stack operations, near calls/returns, and short branches
 - an explicit interrupt-handler hook; no pretend BIOS implementation
