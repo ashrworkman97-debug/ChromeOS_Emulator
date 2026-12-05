@@ -1,0 +1,280 @@
+import unittest
+
+from chromeos_vm.why_engine import (
+    CF, OF, ZF, CPU8086, Memory, UnsupportedOpcode, WhyError,
+)
+
+
+class WhyMemoryTests(unittest.TestCase):
+    def test_segmented_address_and_20_bit_wrap(self):
+        memory = Memory()
+        memory.write8(0xFFFF, 0x0010, 0xA5)
+        self.assertEqual(memory.data[0], 0xA5)
+        self.assertEqual(memory.read8(0xFFFF, 0x0010), 0xA5)
+
+    def test_segment_base_and_offset_are_added_not_bitwise_ored(self):
+        memory = Memory()
+        memory.write8(0x1001, 0x0010, 0x5A)
+        self.assertEqual(memory.data[0x10020], 0x5A)
+
+    def test_words_are_little_endian(self):
+        memory = Memory()
+        memory.write16(0x1000, 0x20, 0xBEEF)
+        self.assertEqual(memory.read8(0x1000, 0x20), 0xEF)
+        self.assertEqual(memory.read16(0x1000, 0x20), 0xBEEF)
+
+
+class WhyCpuTests(unittest.TestCase):
+    def cpu_with(self, code):
+        cpu = CPU8086()
+        cpu.load_program(code)
+        return cpu
+
+    def test_mov_add_cmp_and_halt(self):
+        cpu = self.cpu_with(bytes.fromhex("B8 02 00 05 03 00 3D 05 00 F4"))
+        self.assertEqual(cpu.run(), 4)
+        self.assertEqual(cpu.regs["AX"], 5)
+        self.assertTrue(cpu.flags & ZF)
+        self.assertTrue(cpu.halted)
+
+    def test_byte_register_aliases_preserve_other_half(self):
+        cpu = self.cpu_with(bytes.fromhex("B8 34 12 B4 AB B0 CD F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xABCD)
+
+    def test_short_conditional_branch(self):
+        # AX=0; CMP AX,0 sets ZF; JZ skips MOV AX,1.
+        cpu = self.cpu_with(bytes.fromhex("B8 00 00 3D 00 00 74 03 B8 01 00 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0)
+
+    def test_register_mov_and_xor(self):
+        cpu = self.cpu_with(bytes.fromhex("B8 34 12 89 C3 31 D8 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["BX"], 0x1234)
+        self.assertEqual(cpu.regs["AX"], 0)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_stack_push_pop(self):
+        cpu = self.cpu_with(bytes.fromhex("BC 00 80 B8 34 12 50 B8 00 00 5B F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["BX"], 0x1234)
+        self.assertEqual(cpu.regs["SP"], 0x8000)
+
+    def test_call_and_return(self):
+        # CALL +3 reaches MOV AX,0x1234; RET returns to HLT.
+        cpu = self.cpu_with(bytes.fromhex("E8 03 00 F4 90 90 B8 34 12 C3"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x1234)
+        self.assertTrue(cpu.halted)
+
+    def test_inc_preserves_carry(self):
+        cpu = self.cpu_with(bytes.fromhex("B8 FF FF 05 01 00 40 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 1)
+        self.assertTrue(cpu.flags & CF)
+
+    def test_direct_address_mov_word(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "B8 34 12 89 06 00 02 8B 06 00 02 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x1234)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0x1234)
+
+    def test_bx_based_memory_operands(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B8 EF BE 89 07 B8 00 00 8B 07 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xBEEF)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0xBEEF)
+
+    def test_bp_address_uses_ss_and_signed_disp8(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "B8 5A A5 89 42 02 8B 42 02 F4"
+        ))
+        cpu.segs["SS"] = 0x100
+        cpu.regs["BP"] = 0x20
+        cpu.regs["SI"] = 4
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xA55A)
+        self.assertEqual(cpu.memory.read16(0x100, 0x26), 0xA55A)
+
+    def test_byte_mov_and_add_memory(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B0 FF 88 07 B0 01 00 07 8A 07 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0)
+        self.assertTrue(cpu.flags & CF)
+        self.assertEqual(cpu.memory.read8(0, 0x0200), 0)
+
+    def test_memory_cmp_does_not_write_operand(self):
+        cpu = self.cpu_with(bytes.fromhex(
+            "BB 00 02 B8 34 12 89 07 B8 34 12 39 07 F4"
+        ))
+        cpu.run()
+        self.assertTrue(cpu.flags & ZF)
+        self.assertEqual(cpu.memory.read16(0, 0x0200), 0x1234)
+
+    def test_unknown_opcode_is_reported_with_location(self):
+        cpu = self.cpu_with(bytes.fromhex("0F"))
+        with self.assertRaises(UnsupportedOpcode) as caught:
+            cpu.step()
+        self.assertEqual(caught.exception.cs, 0)
+        self.assertEqual(caught.exception.ip, 0x7C00)
+
+    def test_interrupts_require_explicit_firmware_hook(self):
+        cpu = self.cpu_with(bytes.fromhex("CD 10"))
+        with self.assertRaises(WhyError):
+            cpu.step()
+        self.assertEqual(cpu.ip, 0x7C00)
+
+
+class WhyPrefixAndImmediateTests(unittest.TestCase):
+    def test_segment_override_selects_es_for_one_memory_instruction(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs["BX"] = 0x10
+        cpu.memory.write16(0x100, 0x10, 0x1111)
+        cpu.memory.write16(0x200, 0x10, 0x2222)
+        cpu.load_program(bytes.fromhex("26 8B 07 89 C1 8B 07 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["CX"], 0x2222)
+        # The prefix applied to the first MOV only; the next reads DS.
+        self.assertEqual(cpu.regs["AX"], 0x1111)
+
+    def test_group1_add_and_sign_extended_sub_immediates(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B8 05 00 83 C0 03 83 E8 FF F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 9)
+
+    def test_group1_cmp_byte_immediate_does_not_write(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B0 7F 80 F8 7F F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0x7F)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_group1_logic_immediates(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex("B8 F0 00 81 E0 0F 00 81 F0 05 00 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 5)
+
+    def test_group1_memory_immediate_write(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu.memory.write8(0, 0x300, 0x10)
+        cpu.load_program(bytes.fromhex("80 07 05 F4"))  # ADD byte [BX],5
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x300), 0x15)
+
+
+class WhyImmediateEncodingTests(unittest.TestCase):
+    def test_group1_displacement_precedes_immediate_in_encoding(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu.memory.write8(0, 0x302, 0x10)
+        cpu.load_program(bytes.fromhex("80 47 02 05 F4"))  # ADD byte [BX+2],5
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x302), 0x15)
+
+    def test_adc_propagates_carry_out(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 FF 80 D0 00 F4"))  # ADC AL,0
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0)
+        self.assertTrue(cpu.flags & CF)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_sbb_propagates_borrow(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 00 80 D8 00 F4"))  # SBB AL,0
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0xFF)
+        self.assertTrue(cpu.flags & CF)
+
+    def test_adc_signed_overflow(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 7F 80 D0 00 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 0x80)
+        self.assertTrue(cpu.flags & OF)
+
+
+class WhyMemoryDestinationRegressionTests(unittest.TestCase):
+    def test_add_byte_memory_disp8_does_not_consume_next_opcode(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x300
+        cpu._set_reg8(0, 5)
+        cpu.memory.write8(0, 0x302, 7)
+        # ADD byte [BX+2],AL ; MOV AH,0x42 ; HLT
+        cpu.load_program(bytes.fromhex("00 40 02 B4 42 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x302), 12)
+        self.assertEqual(cpu._get_reg8(4), 0x42)
+        self.assertTrue(cpu.halted)
+
+    def test_add_word_memory_disp16_does_not_consume_next_opcode(self):
+        cpu = CPU8086()
+        cpu.regs["BX"] = 0x100
+        cpu.regs["AX"] = 0x0102
+        cpu.memory.write16(0, 0x120, 0x0203)
+        # ADD word [BX+0x20],AX ; MOV DX,0xBEEF ; HLT
+        cpu.load_program(bytes.fromhex("01 87 20 00 BA EF BE F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read16(0, 0x120), 0x0305)
+        self.assertEqual(cpu.regs["DX"], 0xBEEF)
+        self.assertTrue(cpu.halted)
+
+    def test_sub_memory_disp8_with_segment_override(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs["BX"] = 0x10
+        cpu._set_reg8(0, 3)
+        cpu.memory.write8(0x200, 0x12, 10)
+        cpu.load_program(bytes.fromhex("26 28 40 02 B4 77 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0x200, 0x12), 7)
+        self.assertEqual(cpu._get_reg8(4), 0x77)
+
+
+class WhyAccumulatorImmediateTests(unittest.TestCase):
+    def test_byte_accumulator_immediate_alu_family(self):
+        # AL=0x81: OR 0x02 -> 0x83; AND 0x0F -> 0x03;
+        # XOR 0x01 -> 0x02; SUB 0x01 -> 0x01; CMP 0x01 -> ZF.
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex(
+            "B0 81 0C 02 24 0F 34 01 2C 01 3C 01 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x0001)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_word_accumulator_immediate_or_and_xor(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex(
+            "B8 F0 00 0D 0F 00 25 03 00 35 01 00 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x0002)
+
+    def test_accumulator_adc_and_sbb_consume_carry(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 00 14 00 1C 00 F4"))
+        cpu.run()
+        # ADC: 0 + 0 + 1 = 1; SBB: 1 - 0 - 0 = 1.
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
