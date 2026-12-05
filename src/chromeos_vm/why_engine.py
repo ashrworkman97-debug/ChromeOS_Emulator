@@ -53,7 +53,7 @@ class Memory:
 
     @staticmethod
     def physical(segment: int, offset: int) -> int:
-        return ((segment & MASK16) << 4 | (offset & MASK16)) & MASK20
+        return (((segment & MASK16) << 4) + (offset & MASK16)) & MASK20
 
     def read8(self, segment: int, offset: int) -> int:
         return self.data[self.physical(segment, offset)]
@@ -218,7 +218,7 @@ class CPU8086:
         modrm = self._fetch8()
         return (modrm >> 6) & 3, (modrm >> 3) & 7, modrm & 7
 
-    def _effective_address(self, mod: int, rm: int) -> tuple[str, int]:
+    def _effective_address(self, mod: int, rm: int) -> tuple[int, int]:
         """Decode the original 8086 16-bit addressing matrix."""
         if mod == 3:
             raise ValueError("register ModRM does not have an effective address")
@@ -228,7 +228,7 @@ class CPU8086:
         )
         if mod == 0 and rm == 6:
             offset = self._fetch16()
-            return self.segment_override or "DS", offset
+            return self.segs[self.segment_override or "DS"], offset
         first, second = base_pairs[rm]
         offset = self.regs[first]
         if second:
@@ -244,7 +244,7 @@ class CPU8086:
                 displacement -= 0x10000
             offset += displacement
         segment = "SS" if first == "BP" else "DS"
-        return self.segment_override or segment, offset & MASK16
+        return self.segs[self.segment_override or segment], offset & MASK16
 
     def _read_rm(self, mod: int, rm: int, bits: int) -> int:
         if mod == 3:
