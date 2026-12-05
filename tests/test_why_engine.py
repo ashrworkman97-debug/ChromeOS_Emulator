@@ -12,6 +12,11 @@ class WhyMemoryTests(unittest.TestCase):
         self.assertEqual(memory.data[0], 0xA5)
         self.assertEqual(memory.read8(0xFFFF, 0x0010), 0xA5)
 
+    def test_segment_base_and_offset_are_added_not_bitwise_ored(self):
+        memory = Memory()
+        memory.write8(0x1001, 0x0010, 0x5A)
+        self.assertEqual(memory.data[0x10020], 0x5A)
+
     def test_words_are_little_endian(self):
         memory = Memory()
         memory.write16(0x1000, 0x20, 0xBEEF)
