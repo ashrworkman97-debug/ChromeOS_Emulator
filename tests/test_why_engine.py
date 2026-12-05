@@ -242,5 +242,34 @@ class WhyMemoryDestinationRegressionTests(unittest.TestCase):
         self.assertEqual(cpu._get_reg8(4), 0x77)
 
 
+class WhyAccumulatorImmediateTests(unittest.TestCase):
+    def test_byte_accumulator_immediate_alu_family(self):
+        # AL=0x81: OR 0x02 -> 0x83; AND 0x0F -> 0x03;
+        # XOR 0x01 -> 0x02; SUB 0x01 -> 0x01; CMP 0x01 -> ZF.
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex(
+            "B0 81 0C 02 24 0F 34 01 2C 01 3C 01 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x0001)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_word_accumulator_immediate_or_and_xor(self):
+        cpu = CPU8086()
+        cpu.load_program(bytes.fromhex(
+            "B8 F0 00 0D 0F 00 25 03 00 35 01 00 F4"
+        ))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0x00FC)
+
+    def test_accumulator_adc_and_sbb_consume_carry(self):
+        cpu = CPU8086()
+        cpu.flags |= CF
+        cpu.load_program(bytes.fromhex("B0 00 14 00 1C 00 F4"))
+        cpu.run()
+        # ADC: 0 + 0 + 1 = 1; SBB: 1 - 0 - 0 = 1.
+        self.assertEqual(cpu.regs["AX"] & 0xFF, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
