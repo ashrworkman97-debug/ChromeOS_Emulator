@@ -1,7 +1,7 @@
 import unittest
 
 from chromeos_vm.why_engine import (
-    CF, ZF, CPU8086, Memory, UnsupportedOpcode, WhyError,
+    CF, OF, ZF, CPU8086, Memory, UnsupportedOpcode, WhyError,
 )
 
 
