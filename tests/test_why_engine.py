@@ -260,7 +260,7 @@ class WhyAccumulatorImmediateTests(unittest.TestCase):
             "B8 F0 00 0D 0F 00 25 03 00 35 01 00 F4"
         ))
         cpu.run()
-        self.assertEqual(cpu.regs["AX"], 0x00FC)
+        self.assertEqual(cpu.regs["AX"], 0x0002)
 
     def test_accumulator_adc_and_sbb_consume_carry(self):
         cpu = CPU8086()
