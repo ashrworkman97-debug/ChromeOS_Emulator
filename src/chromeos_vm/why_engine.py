@@ -369,14 +369,36 @@ class CPU8086:
             else:
                 self.memory.write8(ea[0], ea[1], result)
             return
-        if opcode in (0x05, 0x2D, 0x3D):  # ADD/SUB/CMP AX, imm16
-            immediate = self._fetch16()
-            if opcode == 0x05:
-                self.regs["AX"] = self._add(self.regs["AX"], immediate, 16)
+        if opcode in (0x04, 0x05, 0x0C, 0x0D, 0x14, 0x15,
+                      0x1C, 0x1D, 0x24, 0x25, 0x2C, 0x2D,
+                      0x34, 0x35, 0x3C, 0x3D):
+            # Accumulator-immediate ALU family: AL for even-width byte forms,
+            # AX for odd-width word forms. The opcode selects the Group-1 op.
+            bits = 8 if (opcode & 1) == 0 else 16
+            immediate = self._fetch8() if bits == 8 else self._fetch16()
+            left = self._get_reg8(0) if bits == 8 else self.regs["AX"]
+            operation = (opcode >> 3) & 7
+            if operation == 0:
+                result = self._add(left, immediate, bits)
+            elif operation == 1:
+                result = self._logic(left | immediate, bits)
+            elif operation == 2:
+                result = self._adc(left, immediate, bits)
+            elif operation == 3:
+                result = self._sbb(left, immediate, bits)
+            elif operation == 4:
+                result = self._logic(left & immediate, bits)
+            elif operation == 5:
+                result = self._sub(left, immediate, bits)
+            elif operation == 6:
+                result = self._logic(left ^ immediate, bits)
             else:
-                result = self._sub(self.regs["AX"], immediate, 16)
-                if opcode == 0x2D:
-                    self.regs["AX"] = result
+                self._sub(left, immediate, bits)
+                return
+            if bits == 8:
+                self._set_reg8(0, result)
+            else:
+                self.regs["AX"] = result
             return
         if opcode in (0x88, 0x89, 0x8A, 0x8B):  # MOV r/m,r and r,r/m
             mod, reg, rm = self._decode_modrm()
