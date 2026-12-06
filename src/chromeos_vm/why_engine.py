@@ -289,17 +289,80 @@ class CPU8086:
             return
         start_ip = self.ip
         self.segment_override = None
+        repeat_prefix: int | None = None
         opcode = self._fetch8()
         prefix_count = 0
         segment_prefixes = {0x26: "ES", 0x2E: "CS", 0x36: "SS", 0x3E: "DS"}
-        while opcode in segment_prefixes:
+        while opcode in segment_prefixes or opcode in (0xF2, 0xF3):
             prefix_count += 1
             if prefix_count >= 15:
                 self.ip = start_ip
                 raise WhyError("instruction exceeds the 8086 15-byte maximum")
-            self.segment_override = segment_prefixes[opcode]
+            if opcode in segment_prefixes:
+                self.segment_override = segment_prefixes[opcode]
+            else:
+                repeat_prefix = opcode
             opcode = self._fetch8()
         self.instructions += 1
+
+        if opcode in (0xA4, 0xA5, 0xAA, 0xAB, 0xAC, 0xAD, 0xA6, 0xA7, 0xAE, 0xAF):
+            # MOVS/STOS/LODS/CMPS/SCAS. Source uses override-or-DS;
+            # string destinations and scan/compare operands always use ES.
+            bits = 8 if opcode in (0xA4, 0xAA, 0xAC, 0xA6, 0xAE) else 16
+            width = bits // 8
+            source_segment = self.segs[self.segment_override or "DS"]
+            repeated = repeat_prefix is not None
+            remaining = self.regs["CX"] if repeated else 1
+            while remaining:
+                si = self.regs["SI"]
+                di = self.regs["DI"]
+                if opcode in (0xA4, 0xA5):  # MOVS
+                    value = (self.memory.read8(source_segment, si) if bits == 8
+                             else self.memory.read16(source_segment, si))
+                    if bits == 8:
+                        self.memory.write8(self.segs["ES"], di, value)
+                    else:
+                        self.memory.write16(self.segs["ES"], di, value)
+                elif opcode in (0xAA, 0xAB):  # STOS
+                    value = self._get_reg8(0) if bits == 8 else self.regs["AX"]
+                    if bits == 8:
+                        self.memory.write8(self.segs["ES"], di, value)
+                    else:
+                        self.memory.write16(self.segs["ES"], di, value)
+                elif opcode in (0xAC, 0xAD):  # LODS
+                    value = (self.memory.read8(source_segment, si) if bits == 8
+                             else self.memory.read16(source_segment, si))
+                    if bits == 8:
+                        self._set_reg8(0, value)
+                    else:
+                        self.regs["AX"] = value
+                elif opcode in (0xA6, 0xA7):  # CMPS: source - destination
+                    left = (self.memory.read8(source_segment, si) if bits == 8
+                            else self.memory.read16(source_segment, si))
+                    right = (self.memory.read8(self.segs["ES"], di) if bits == 8
+                             else self.memory.read16(self.segs["ES"], di))
+                    self._sub(left, right, bits)
+                else:  # SCAS: accumulator - ES:DI
+                    right = (self.memory.read8(self.segs["ES"], di) if bits == 8
+                             else self.memory.read16(self.segs["ES"], di))
+                    left = self._get_reg8(0) if bits == 8 else self.regs["AX"]
+                    self._sub(left, right, bits)
+
+                delta = -width if self.flags & DF else width
+                if opcode in (0xA4, 0xA5, 0xAC, 0xAD, 0xA6, 0xA7):
+                    self.regs["SI"] = (self.regs["SI"] + delta) & MASK16
+                if opcode in (0xA4, 0xA5, 0xAA, 0xAB, 0xA6, 0xA7, 0xAE, 0xAF):
+                    self.regs["DI"] = (self.regs["DI"] + delta) & MASK16
+
+                if repeated:
+                    self.regs["CX"] = (self.regs["CX"] - 1) & MASK16
+                    remaining -= 1
+                    if opcode in (0xA6, 0xA7, 0xAE, 0xAF):
+                        if repeat_prefix == 0xF3 and not (self.flags & ZF):
+                            break
+                        if repeat_prefix == 0xF2 and (self.flags & ZF):
+                            break
+            return
 
         if opcode == 0x90:  # NOP
             return
