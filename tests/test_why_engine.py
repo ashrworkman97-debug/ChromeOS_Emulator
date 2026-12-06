@@ -276,5 +276,92 @@ class WhyAccumulatorImmediateTests(unittest.TestCase):
         self.assertEqual(cpu.regs["AX"] & 0xFF, 1)
 
 
+class WhyStringInstructionTests(unittest.TestCase):
+    def test_rep_movsb_copies_cx_bytes_and_updates_indices(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs.update({"SI": 0x10, "DI": 0x20, "CX": 3})
+        cpu.memory.data[0x1010:0x1013] = b"abc"
+        cpu.load_program(bytes.fromhex("F3 A4 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.data[0x2020:0x2023], b"abc")
+        self.assertEqual((cpu.regs["SI"], cpu.regs["DI"], cpu.regs["CX"]),
+                         (0x13, 0x23, 0))
+        self.assertTrue(cpu.halted)
+
+    def test_rep_stosb_fills_es_destination_with_al(self):
+        cpu = CPU8086()
+        cpu.segs["ES"] = 0x300
+        cpu.regs.update({"DI": 0x40, "CX": 4})
+        cpu._set_reg8(0, 0x5A)
+        cpu.load_program(bytes.fromhex("F3 AA F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.data[0x3040:0x3044], b"ZZZZ")
+        self.assertEqual(cpu.regs["DI"], 0x44)
+        self.assertEqual(cpu.regs["CX"], 0)
+
+    def test_lodsw_reads_source_segment_override(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs["SI"] = 0x10
+        cpu.memory.write16(0x100, 0x10, 0x1111)
+        cpu.memory.write16(0x200, 0x10, 0xBEEF)
+        cpu.load_program(bytes.fromhex("26 AD F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["AX"], 0xBEEF)
+        self.assertEqual(cpu.regs["SI"], 0x12)
+
+    def test_repe_cmpsb_stops_on_first_mismatch(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs.update({"SI": 0x10, "DI": 0x20, "CX": 4})
+        cpu.memory.data[0x1010:0x1014] = b"abXd"
+        cpu.memory.data[0x2020:0x2024] = b"abYd"
+        cpu.load_program(bytes.fromhex("F3 A6 F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["CX"], 1)
+        self.assertEqual((cpu.regs["SI"], cpu.regs["DI"]), (0x13, 0x23))
+        self.assertFalse(cpu.flags & ZF)
+
+    def test_repne_scasb_stops_when_al_matches(self):
+        cpu = CPU8086()
+        cpu.segs["ES"] = 0x200
+        cpu.regs.update({"DI": 0x10, "CX": 4})
+        cpu._set_reg8(0, ord("x"))
+        cpu.memory.data[0x2010:0x2014] = b"abxd"
+        cpu.load_program(bytes.fromhex("F2 AE F4"))
+        cpu.run()
+        self.assertEqual(cpu.regs["CX"], 1)
+        self.assertEqual(cpu.regs["DI"], 0x13)
+        self.assertTrue(cpu.flags & ZF)
+
+    def test_direction_flag_makes_movsw_walk_backwards(self):
+        cpu = CPU8086()
+        cpu.segs["DS"] = 0x100
+        cpu.segs["ES"] = 0x200
+        cpu.regs.update({"SI": 0x22, "DI": 0x42, "CX": 2})
+        cpu.memory.write16(0x100, 0x22, 0x1234)
+        cpu.memory.write16(0x100, 0x20, 0x5678)
+        cpu.load_program(bytes.fromhex("FD F3 A5 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read16(0x200, 0x42), 0x1234)
+        self.assertEqual(cpu.memory.read16(0x200, 0x40), 0x5678)
+        self.assertEqual((cpu.regs["SI"], cpu.regs["DI"]), (0x1E, 0x3E))
+
+    def test_zero_count_rep_does_not_touch_memory_or_indices(self):
+        cpu = CPU8086()
+        cpu.regs.update({"SI": 0x10, "DI": 0x20, "CX": 0})
+        cpu.memory.write8(0, 0x10, 0xAA)
+        cpu.load_program(bytes.fromhex("F3 A4 F4"))
+        cpu.run()
+        self.assertEqual(cpu.memory.read8(0, 0x20), 0)
+        self.assertEqual((cpu.regs["SI"], cpu.regs["DI"], cpu.regs["CX"]),
+                         (0x10, 0x20, 0))
+
+
+
 if __name__ == "__main__":
     unittest.main()
