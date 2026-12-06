@@ -17,6 +17,8 @@ The initial core provides:
 - group-1 immediate ADD, OR, ADC, SBB, AND, SUB, XOR, and CMP
 - accumulator-immediate byte/word forms of all eight ALU operations on AL/AX
 - one-instruction ES/CS/SS/DS segment override prefixes
+- MOVSB/MOVSW, STOSB/STOSW, LODSB/LODSW, CMPSB/CMPSW, and SCASB/SCASW
+- REP/REPE/REPNE string repetition with CX accounting, ZF termination, DF-controlled direction, and ES destination semantics
 - arithmetic flags, stack operations, near calls/returns, and short branches
 - an explicit interrupt-handler hook; no pretend BIOS implementation
 - deterministic instruction stepping and an instruction-count limit
