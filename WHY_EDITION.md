@@ -1,58 +1,32 @@
 # Why Edition
 
-Why Edition is an experimental, from-scratch PC emulation engine being developed
-inside ChromeOS VM Studio. It is intentionally isolated from the existing Bochs
-backend and does not call Bochs, QEMU, crosvm, VirtualBox, Unicorn, DOSBox, or
-another emulator as an execution engine.
+Why Edition is an experimental, from-scratch PC emulation engine inside ChromeOS VM Studio. It is isolated from the established Bochs backend and does not call Bochs, QEMU, crosvm, VirtualBox, Unicorn, DOSBox, or another emulator as its execution engine.
 
-## First milestone: 8086 interpreter
+## Current CPU milestone
 
-The initial core provides:
-- 1 MiB of byte-addressable memory and 20-bit real-mode address wrapping
-- 16-bit general and segment registers
-- segmented physical-address calculation
-- 16-bit ModRM effective-address decoding (all original 8086 base/index combinations)
-- DS/SS default segment selection and direct, disp8, and disp16 addressing
-- byte/word MOV and register-memory ADD, SUB, XOR, CMP forms
-- group-1 immediate ADD, OR, ADC, SBB, AND, SUB, XOR, and CMP
-- accumulator-immediate byte/word forms of all eight ALU operations on AL/AX
-- one-instruction ES/CS/SS/DS segment override prefixes
-- MOVSB/MOVSW, STOSB/STOSW, LODSB/LODSW, CMPSB/CMPSW, and SCASB/SCASW
-- REP/REPE/REPNE string repetition with CX accounting, ZF termination, DF-controlled direction, and ES destination semantics
-- arithmetic flags, stack operations, near calls/returns, and short branches
-- an explicit interrupt-handler hook; no pretend BIOS implementation
-- deterministic instruction stepping and an instruction-count limit
+The 8086 interpreter has a tested subset of real-mode instructions, 1 MiB wrapped memory, register/segment state, ModRM addressing, ALU/flags, stack/control flow, segment overrides, and byte/word string operations with REP variants. It is an instruction engine, **not a PC**.
 
-This is **not yet a bootable PC**. There is no BIOS, DMA, PIC, PIT, VGA, keyboard,
-disk controller, port I/O, protected mode, 32-bit instruction set, or OS loader.
-Unsupported instructions fail loudly with their CS:IP instead of silently
-producing incorrect guest state.
+This is **not bootable**: no executable firmware, reset-vector machine wiring, I/O bus, PIC/PIT, VGA, keyboard controller, IDE controller, or guest boot path. Unsupported instructions fail loudly with CS:IP.
 
-## Roadmap
+## Architecture-first roadmap
 
-1. Initial 8086 interpreter and unit tests (implemented; CI is being used to validate this branch).
-2. Complete arithmetic and logical instruction families, prefixes, and string operations.
-3. Validate flags and instruction behavior against published test vectors.
-4. Memory bus and x86 I/O-port abstraction.
-5. BIOS firmware layer and reset/boot-vector behavior.
-6. PIC/PIT, keyboard controller, VGA text mode, and IDE/ATA device models.
-7. Read a user-supplied boot sector and execute it on the custom CPU.
-8. Boot tiny DOS-compatible test media, then broaden compatibility incrementally.
-9. Add a native GUI backend selector for Why Edition only after its machine can
-   boot real guest code. Keep Bochs available as the separate established backend.
+The CPU is not the machine skeleton. The next work is explicitly design and integration, not another isolated instruction batch.
 
-The long-term goal is real x86 PC software emulation. Windows 10 compatibility is
-not promised and is far beyond the initial milestones. Performance will be limited
-by an interpreted CPU core on a low-power Chromebook.
+1. **PC architecture contract (design in progress):** see [WHY_PC_ARCHITECTURE.md](WHY_PC_ARCHITECTURE.md). Define component ownership, Machine composition/reset, physical memory map, immutable ROM mapping, MemoryBus and IoBus contracts, interrupt/timing boundaries, boot-device flow, and measurable milestone gates.
+2. **Bus seams:** introduce MemoryBus/IoBus protocols and an adapter for the current CPU memory; preserve the existing CPU regression suite. Centralize address decode and test RAM/ROM/reserved-region behavior.
+3. **Reset skeleton:** define and test CPU/device reset state; map firmware at the top of 1 MiB and fetch at physical 0xFFFF0. Keep the existing load-program test helper separate from PC reset.
+4. **Minimal firmware path:** execute firmware from the reset vector; provide only explicit services needed for the first test boot.
+5. **Boot-device path:** firmware reads a known 512-byte sector through the device interface, checks 55 AA, loads 0000:7C00, and transfers execution. Require a repeatable end-to-end test proving real guest code ran.
+6. **Only then add target devices:** interrupt controller, timer, keyboard, VGA, and IDE/ATA in the order required by a declared boot target. Do not implement a pretend full PC by adding disconnected device classes.
+7. **Broaden guest compatibility** incrementally from tiny DOS-compatible test media; record actual test results and unsupported behavior.
+8. **Why Edition GUI backend** only after it boots real guest code reliably. The native manager and Bochs backend remain intact and usable.
 
-## Build and test
+### Architecture acceptance rule
 
-The core uses only Python's standard library. From the repository root:
+No additional instruction-family expansion is the next milestone until the bus seams and reset contract are implemented and tested. Each stage must have tests, a bounded scope, and a commit. Do not label Why Edition bootable until the end-to-end boot-sector test passes; do not claim OS compatibility from a CPU unit test.
 
-```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_why_engine.py' -v
-```
+## Performance and host
 
-Why Edition is designed to run as a native Linux application inside ChromeOS's
-Linux development environment (Crostini). It cannot bypass ChromeOS host
-restrictions or access privileged Concierge/vmc APIs.
+Why Edition is interpreted software emulation and will be CPU-limited on a low-power Chromebook. Windows 10/11 compatibility or performance is not promised.
+
+The app runs as a native Linux desktop application inside ChromeOS's Linux development environment (Crostini); ChromeOS is the host, other x86 OSes are guests. Crostini is required. The app cannot bypass ChromeOS restrictions or call privileged Concierge/vmc APIs.
