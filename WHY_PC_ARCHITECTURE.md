@@ -60,7 +60,11 @@ Reset vector is physical **0xFFFF0** (initial CS:IP = F000:FFF0). CPU must not s
 ### Lifecycle and timing
 Each device has defined `reset()` and, where needed, deterministic `tick(cycles)`. Machine controls registration and teardown. Interrupts are delivered at a defined CPU instruction boundary, not through ad hoc BIOS callbacks.
 
-## Gate B implementation status\n\n`src/chromeos_vm/why_pc.py` now provides a 20-bit physical `MemoryBus`, non-overlapping region registration, writable `RAM`, immutable `ROM`, 16-bit `IoBus`, explicit unclaimed-port `0xFF` behavior, and optional access traces. The bus primitives are intentionally independent of `CPU8086`: the existing interpreter still owns its legacy flat `Memory` object and has not yet been injected with the new bus. The next integration step is an adapter/protocol seam that preserves the CPU's segmented-address API while routing physical accesses through `MemoryBus`; do not mark Gate B complete until that adapter is wired and the full existing CPU suite passes.\n\n## CPU integration sequence
+## Gate B implementation status
+
+`src/chromeos_vm/why_pc.py` now provides a 20-bit physical `MemoryBus`, non-overlapping region registration, writable `RAM`, immutable `ROM`, 16-bit `IoBus`, explicit unclaimed-port `0xFF` behavior, and optional access traces. The bus primitives are intentionally independent of `CPU8086`: the existing interpreter still owns its legacy flat `Memory` object and has not yet been injected with the new bus. The next integration step is an adapter/protocol seam that preserves the CPU's segmented-address API while routing physical accesses through `MemoryBus`; do not mark Gate B complete until that adapter is wired and the full existing CPU suite passes.
+
+## CPU integration sequence
 Preserve existing instruction tests while refactoring:
 1. Introduce MemoryBus protocol and an adapter for current 1 MiB memory; keep existing tests green.
 2. Define CPU reset state and reset-vector entry independently of the convenience `load_program()` test helper.
