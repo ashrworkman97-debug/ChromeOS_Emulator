@@ -1,7 +1,7 @@
 import unittest
 
 from chromeos_vm.why_pc import (
-    IoBus, MappingError, MemoryBus, PortDevice, RAM, ROM, UnmappedMemory,
+    IoBus, MappingError, MemoryBus, PortDevice, RAM, ROM, SegmentedMemoryAdapter, UnmappedMemory,
 )
 
 
@@ -67,6 +67,37 @@ class IoBusTests(unittest.TestCase):
         bus.write8(0x10020, 0x1FF)
         self.assertEqual(bus.read8(0x10020), 0xFF)
         self.assertEqual(bus.trace, [("write", 0x20, 0xFF), ("read", 0x20, 0xFF)])
+
+
+
+
+class SegmentedMemoryAdapterTests(unittest.TestCase):
+    def test_cpu_executes_through_segmented_bus_adapter(self):
+        from chromeos_vm.why_engine import CPU8086
+        bus = MemoryBus()
+        bus.map_region(RAM(0, 1 << 20))
+        cpu = CPU8086(memory=SegmentedMemoryAdapter(bus))
+        cpu.load_program(bytes.fromhex("B8 34 12 F4"), segment=0x100, offset=0x20)
+        self.assertEqual(cpu.run(), 2)
+        self.assertEqual(cpu.regs["AX"], 0x1234)
+        self.assertEqual(bus.read8(0x1020), 0xB8)
+
+    def test_segmented_access_wraps_at_twenty_bits(self):
+        bus = MemoryBus()
+        bus.map_region(RAM(0, 1 << 20))
+        memory = SegmentedMemoryAdapter(bus)
+        memory.write8(0xFFFF, 0x0010, 0xA5)
+        self.assertEqual(bus.read8(0), 0xA5)
+
+    def test_unmapped_cpu_access_raises_bus_fault(self):
+        from chromeos_vm.why_engine import CPU8086
+        bus = MemoryBus()
+        bus.map_region(RAM(0, 0x1000))
+        cpu = CPU8086(memory=SegmentedMemoryAdapter(bus))
+        cpu.segs["CS"] = 0x100
+        cpu.ip = 0
+        with self.assertRaises(UnmappedMemory):
+            cpu.step()
 
 
 if __name__ == "__main__":
