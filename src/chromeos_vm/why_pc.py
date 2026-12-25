@@ -176,3 +176,35 @@ class IoBus:
             match[0].write(match[1], value)
         if self.trace is not None:
             self.trace.append(("write", port, value))
+
+
+class SegmentedMemoryAdapter:
+    """Adapt CPU8086 segment:offset accesses to mapped physical memory."""
+
+    def __init__(self, bus: MemoryBus):
+        self.bus = bus
+
+    @staticmethod
+    def physical(segment: int, offset: int) -> int:
+        return (((segment & 0xFFFF) << 4) + (offset & 0xFFFF)) & 0xFFFFF
+
+    def read8(self, segment: int, offset: int) -> int:
+        return self.bus.read8(self.physical(segment, offset))
+
+    def write8(self, segment: int, offset: int, value: int) -> None:
+        self.bus.write8(self.physical(segment, offset), value)
+
+    def read16(self, segment: int, offset: int) -> int:
+        lo = self.read8(segment, offset)
+        hi = self.read8(segment, (offset + 1) & 0xFFFF)
+        return lo | (hi << 8)
+
+    def write16(self, segment: int, offset: int, value: int) -> None:
+        self.write8(segment, offset, value)
+        self.write8(segment, (offset + 1) & 0xFFFF, value >> 8)
+
+    def load(self, physical_address: int, payload: bytes) -> None:
+        if physical_address < 0 or physical_address + len(payload) > ADDRESS_SPACE:
+            raise ValueError("program load crosses the 20-bit physical address space")
+        for index, value in enumerate(payload):
+            self.bus.write8(physical_address + index, value)
