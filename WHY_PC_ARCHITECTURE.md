@@ -1,6 +1,6 @@
 # Why Edition: Minimal PC Skeleton (Architecture Contract)
 
-**Status: bus primitives and segmented CPU memory adapter implemented; reset/machine wiring pending.** This contract defines the machine that Why Edition's custom CPU will inhabit. It precedes BIOS implementation, device code, and further instruction expansion. A component is not integrated merely because its class or instructions exist.
+**Status: bus primitives, segmented CPU memory adapter, and isolated 8086 reset-vector behavior implemented; full machine/firmware wiring pending.** This contract defines the machine that Why Edition's custom CPU will inhabit. It precedes BIOS implementation, device code, and further instruction expansion. A component is not integrated merely because its class or instructions exist.
 
 Why Edition is an independent, from-scratch software emulator. Bochs is ChromeOS VM Studio's separate established backend; it is not a component or fallback execution engine for Why Edition.
 
@@ -41,7 +41,7 @@ The initial 20-bit, 1 MiB PC map is a decoder, not a claim that every byte is us
 
 Configured RAM must be range-checked below 0xA0000. Holes/reserved accesses follow named policy. Writes to ROM never alter firmware bytes. Segment:offset translation belongs to the CPU; physical-region decoding belongs to MemoryBus.
 
-Reset vector is physical **0xFFFF0** (initial CS:IP = F000:FFF0). CPU must not start at 0000:7C00. Firmware executes from mapped ROM and selects the boot device.
+For the original 8086/8088 core, the reset state is **CS:IP = FFFF:0000**, addressing physical **0xFFFF0**. (Later x86 generations use a different visible CS:IP reset state.) CPU must not start at 0000:7C00. Firmware executes from mapped ROM and selects the boot device.
 
 ## Bus contracts
 
@@ -62,14 +62,14 @@ Each device has defined `reset()` and, where needed, deterministic `tick(cycles)
 
 ## Gate B implementation status
 
-`src/chromeos_vm/why_pc.py` now provides a 20-bit physical `MemoryBus`, non-overlapping region registration, writable `RAM`, immutable `ROM`, 16-bit `IoBus`, explicit unclaimed-port `0xFF` behavior, and optional access traces. The bus primitives are intentionally independent of `CPU8086`: the interpreter can now be injected with `SegmentedMemoryAdapter`, translating segment:offset accesses into physical MemoryBus accesses. The next integration step is an adapter/protocol seam that preserves the CPU's segmented-address API while routing physical accesses through `MemoryBus`; do not mark Gate B complete until that adapter is wired and the full existing CPU suite passes.
+`src/chromeos_vm/why_pc.py` now provides a 20-bit physical `MemoryBus`, non-overlapping region registration, writable `RAM`, immutable `ROM`, 16-bit `IoBus`, explicit unclaimed-port `0xFF` behavior, and optional access traces. The bus primitives are intentionally independent of `CPU8086`: the interpreter accepts `SegmentedMemoryAdapter`, translating segment:offset accesses into physical MemoryBus accesses. Focused tests execute CPU instructions through mapped RAM and verify unmapped accesses fault. The complete existing CPU regression suite still needs a fresh CI pass before Gate B is declared fully validated.
 
 ## CPU integration sequence
 Preserve existing instruction tests while refactoring:
-1. Inject SegmentedMemoryAdapter over a mapped MemoryBus; preserve segmented addressing and keep existing tests green.
-2. Define CPU reset state and reset-vector entry independently of the convenience `load_program()` test helper.
-3. Inject IoBus; until IN/OUT exist, unsupported instructions raise precise errors.
-4. Expose bounded `step()` / `run(max_instructions)`. Define interrupt boundary semantics.
+1. **Implemented:** inject `SegmentedMemoryAdapter` over a mapped MemoryBus; preserve segmented addressing and test instruction fetch/data access through the bus.
+2. **CPU reset implemented:** `CPU8086.reset()` clears registers/flags and enters the original 8086 reset state `FFFF:0000` without clearing mapped memory. A focused test executes instructions fetched from a read-only ROM at physical `0xFFFF0`.
+3. **Still pending:** compose the full machine memory map/firmware image and add device reset coordination. Inject IoBus when CPU IN/OUT instructions are introduced.
+4. Preserve bounded `step()` / `run(max_instructions)` and define interrupt-boundary semantics.
 
 **No more instruction-family expansion is the next milestone** until bus seams and reset contract are implemented and tested.
 
