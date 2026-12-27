@@ -101,6 +101,23 @@ class CPU8086:
         self.interrupt_handlers = interrupt_handlers or {}
         self.segment_override: str | None = None
 
+    def reset(self) -> None:
+        """Reset the 8086 core without clearing the attached physical memory.
+
+        The original 8086/8088 reset state is CS:IP = FFFF:0000, which
+        addresses physical 0xFFFF0. Firmware must already be mapped there.
+        """
+        for name in REG16:
+            self.regs[name] = 0
+        for name in SEGMENTS:
+            self.segs[name] = 0
+        self.segs["CS"] = 0xFFFF
+        self.ip = 0
+        self.flags = 0x0002
+        self.halted = False
+        self.instructions = 0
+        self.segment_override = None
+
     def load_program(self, code: bytes, segment: int = 0, offset: int = 0x7C00) -> None:
         self.memory.load(Memory.physical(segment, offset), code)
         self.segs["CS"] = segment & MASK16

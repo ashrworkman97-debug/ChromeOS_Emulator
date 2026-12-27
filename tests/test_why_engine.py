@@ -30,6 +30,32 @@ class WhyCpuTests(unittest.TestCase):
         cpu.load_program(code)
         return cpu
 
+    def test_reset_enters_8086_vector_and_executes_mapped_rom(self):
+        from chromeos_vm.why_pc import MemoryBus, ROM, RAM, SegmentedMemoryAdapter
+
+        bus = MemoryBus()
+        bus.map_region(RAM(0, 0xF0000))
+        firmware = bytearray(0x10000)
+        firmware[0xFFF0:0xFFF4] = bytes.fromhex("B8 34 12 F4")
+        bus.map_region(ROM(0xF0000, bytes(firmware)))
+
+        cpu = CPU8086(memory=SegmentedMemoryAdapter(bus))
+        cpu.regs["AX"] = 0xDEAD
+        cpu.segs["DS"] = 0x1234
+        cpu.flags = 0xFFFF
+        cpu.reset()
+
+        self.assertEqual(cpu.segs["CS"], 0xFFFF)
+        self.assertEqual(cpu.ip, 0x0000)
+        self.assertEqual(cpu.regs["AX"], 0)
+        self.assertEqual(cpu.segs["DS"], 0)
+        self.assertEqual(cpu.flags, 0x0002)
+        self.assertEqual(bus.read8(0xFFFF0), 0xB8)
+        self.assertEqual(cpu.run(), 2)
+        self.assertEqual(cpu.regs["AX"], 0x1234)
+        self.assertTrue(cpu.halted)
+        self.assertEqual(bus.read8(0xFFFF0), 0xB8)  # reset did not erase ROM
+
     def test_mov_add_cmp_and_halt(self):
         cpu = self.cpu_with(bytes.fromhex("B8 02 00 05 03 00 3D 05 00 F4"))
         self.assertEqual(cpu.run(), 4)
