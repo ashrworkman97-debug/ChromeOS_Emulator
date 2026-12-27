@@ -1,6 +1,6 @@
 # Why Edition: Minimal PC Skeleton (Architecture Contract)
 
-**Status: bus primitives, segmented CPU memory adapter, and isolated 8086 reset-vector behavior implemented; full machine/firmware wiring pending.** This contract defines the machine that Why Edition's custom CPU will inhabit. It precedes BIOS implementation, device code, and further instruction expansion. A component is not integrated merely because its class or instructions exist.
+**Status: bus primitives, segmented CPU memory adapter, 8086 reset-vector behavior, and minimal machine composition implemented; firmware services and boot-device path pending.** This contract defines the machine that Why Edition's custom CPU will inhabit. It precedes BIOS implementation, device code, and further instruction expansion. A component is not integrated merely because its class or instructions exist.
 
 Why Edition is an independent, from-scratch software emulator. Bochs is ChromeOS VM Studio's separate established backend; it is not a component or fallback execution engine for Why Edition.
 
@@ -68,7 +68,7 @@ Each device has defined `reset()` and, where needed, deterministic `tick(cycles)
 Preserve existing instruction tests while refactoring:
 1. **Implemented:** inject `SegmentedMemoryAdapter` over a mapped MemoryBus; preserve segmented addressing and test instruction fetch/data access through the bus.
 2. **CPU reset implemented:** `CPU8086.reset()` clears registers/flags and enters the original 8086 reset state `FFFF:0000` without clearing mapped memory. A focused test executes instructions fetched from a read-only ROM at physical `0xFFFF0`.
-3. **Still pending:** compose the full machine memory map/firmware image and add device reset coordination. Inject IoBus when CPU IN/OUT instructions are introduced.
+3. **Partially implemented:** `WhyMachine` composes 640 KiB conventional RAM, a 64 KiB immutable firmware window at F0000–FFFFF, the segmented CPU adapter, and CPU reset. Unmapped video/option-ROM holes remain faults. Still pending: device reset coordination, firmware services, and IoBus-connected CPU IN/OUT.
 4. Preserve bounded `step()` / `run(max_instructions)` and define interrupt-boundary semantics.
 
 **No more instruction-family expansion is the next milestone** until bus seams and reset contract are implemented and tested.
